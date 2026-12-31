@@ -1,0 +1,638 @@
+/// Core types, SI/IEC constants, `Unit`, `ByteSize`, arithmetic, and zero-alloc
+/// error types for `bytesize`.
+///
+/// Full semantic parity with `bytesize 2.9.0` (`hyunsik/bytesize`, Apache-2.0):
+/// - SI (decimal) constants: `KB`..`EB` (`10^3`..`10^18`).
+/// - IEC (binary) constants: `KIB`..`EIB` (`2^10`..`2^60`).
+/// - `Unit` enum with `bytes`, `symbol`, and case-insensitive parsing.
+/// - `ByteSize` (`u64` byte count) with `@derive(Copy, Eq, Ord, Hash, Show)`,
+///   constructors, unit conversions, and checked/saturating/standard arithmetic.
+namespace bytesize
+
+// ---------------------------------------------------------------------------
+// SI (decimal) and IEC (binary) byte constants
+// ---------------------------------------------------------------------------
+
+/// Number of bytes in 1 byte.
+pub const B: u64 = 1u64
+
+/// Number of bytes in 1 kilobyte (`10^3`).
+pub const KB: u64 = 1_000u64
+
+/// Number of bytes in 1 megabyte (`10^6`).
+pub const MB: u64 = 1_000_000u64
+
+/// Number of bytes in 1 gigabyte (`10^9`).
+pub const GB: u64 = 1_000_000_000u64
+
+/// Number of bytes in 1 terabyte (`10^12`).
+pub const TB: u64 = 1_000_000_000_000u64
+
+/// Number of bytes in 1 petabyte (`10^15`).
+pub const PB: u64 = 1_000_000_000_000_000u64
+
+/// Number of bytes in 1 exabyte (`10^18`).
+pub const EB: u64 = 1_000_000_000_000_000_000u64
+
+/// Number of bytes in 1 kibibyte (`2^10`).
+pub const KIB: u64 = 1_024u64
+
+/// Number of bytes in 1 mebibyte (`2^20`).
+pub const MIB: u64 = 1_048_576u64
+
+/// Number of bytes in 1 gibibyte (`2^30`).
+pub const GIB: u64 = 1_073_741_824u64
+
+/// Number of bytes in 1 tebibyte (`2^40`).
+pub const TIB: u64 = 1_099_511_627_776u64
+
+/// Number of bytes in 1 pebibyte (`2^50`).
+pub const PIB: u64 = 1_125_899_906_842_624u64
+
+/// Number of bytes in 1 exbibyte (`2^60`).
+pub const EIB: u64 = 1_152_921_504_606_846_976u64
+
+// ---------------------------------------------------------------------------
+// Top-level unit scaling helpers (parity with `bytesize::kb` .. `eib`)
+// ---------------------------------------------------------------------------
+
+/// Converts a quantity of kilobytes to bytes.
+@inline(always)
+pub fn kb(size: u64) -> u64 {
+    size * KB
+}
+
+/// Converts a quantity of kibibytes to bytes.
+@inline(always)
+pub fn kib(size: u64) -> u64 {
+    size * KIB
+}
+
+/// Converts a quantity of megabytes to bytes.
+@inline(always)
+pub fn mb(size: u64) -> u64 {
+    size * MB
+}
+
+/// Converts a quantity of mebibytes to bytes.
+@inline(always)
+pub fn mib(size: u64) -> u64 {
+    size * MIB
+}
+
+/// Converts a quantity of gigabytes to bytes.
+@inline(always)
+pub fn gb(size: u64) -> u64 {
+    size * GB
+}
+
+/// Converts a quantity of gibibytes to bytes.
+@inline(always)
+pub fn gib(size: u64) -> u64 {
+    size * GIB
+}
+
+/// Converts a quantity of terabytes to bytes.
+@inline(always)
+pub fn tb(size: u64) -> u64 {
+    size * TB
+}
+
+/// Converts a quantity of tebibytes to bytes.
+@inline(always)
+pub fn tib(size: u64) -> u64 {
+    size * TIB
+}
+
+/// Converts a quantity of petabytes to bytes.
+@inline(always)
+pub fn pb(size: u64) -> u64 {
+    size * PB
+}
+
+/// Converts a quantity of pebibytes to bytes.
+@inline(always)
+pub fn pib(size: u64) -> u64 {
+    size * PIB
+}
+
+/// Converts a quantity of exabytes to bytes.
+@inline(always)
+pub fn eb(size: u64) -> u64 {
+    size * EB
+}
+
+/// Converts a quantity of exbibytes to bytes.
+@inline(always)
+pub fn eib(size: u64) -> u64 {
+    size * EIB
+}
+
+// ---------------------------------------------------------------------------
+// Zero-alloc Error Types
+// ---------------------------------------------------------------------------
+
+/// Specific reason a byte size string failed to parse.
+@derive(Copy, Eq, Hash, Show)
+pub enum ByteSizeErrorKind {
+    /// Input contained no digits (e.g. `""`, `"   "`, `"."`, `"a124GB"`).
+    ExpectedNumber
+    /// Input contained more than one `.` in the numeric prefix (e.g. `"1.3.4 KB"`).
+    MultipleDecimalPoints
+    /// Unit suffix was not a recognized SI or IEC byte unit (e.g. `"12 XB"`).
+    UnknownUnit
+    /// Scaled byte count exceeded `u64.MAX` (returned by `parse_checked` / `parse_bytes_checked`).
+    Overflow
+}
+
+/// Error returned when parsing a [[ByteSize]] fails. Zero heap allocations.
+@derive(Copy, Eq, Hash, Show)
+pub struct ByteSizeError {
+    pub kind: ByteSizeErrorKind
+    pub at: u64
+}
+
+/// Construct a [[ByteSizeError]].
+@inline(always)
+pub fn ByteSizeError.new(kind: ByteSizeErrorKind, at: u64) -> ByteSizeError {
+    ByteSizeError { kind: kind, at: at }
+}
+
+/// Human-readable description of a [[ByteSizeError]].
+pub fn ByteSizeError.to_str(err: ByteSizeError) -> str {
+    match err.kind {
+        .ExpectedNumber => "expected a number at byte ${err.at}",
+        .MultipleDecimalPoints => "multiple decimal points at byte ${err.at}",
+        .UnknownUnit => "unknown byte unit at byte ${err.at}",
+        .Overflow => "byte size overflow at byte ${err.at}",
+    }
+}
+
+/// Error returned when parsing a [[Unit]] fails. Zero heap allocations.
+@derive(Copy, Eq, Hash, Show)
+pub struct UnitParseError {
+    pub at: u64
+}
+
+/// Construct a [[UnitParseError]].
+@inline(always)
+pub fn UnitParseError.new(at: u64) -> UnitParseError {
+    UnitParseError { at: at }
+}
+
+/// Human-readable description matching `bytesize::UnitParseError`.
+pub fn UnitParseError.to_str(err: UnitParseError) -> str {
+    "unknown byte unit at byte ${err.at}"
+}
+
+/// Error returned when a zero-allocation `format_into` destination slice is too small.
+@derive(Copy, Eq, Hash, Show)
+pub struct FormatError {
+    pub needed: u64
+    pub available: u64
+}
+
+/// Construct a [[FormatError]].
+@inline(always)
+pub fn FormatError.new(needed: u64, available: u64) -> FormatError {
+    FormatError { needed: needed, available: available }
+}
+
+/// Human-readable description of a buffer-too-small formatting failure.
+pub fn FormatError.to_str(err: FormatError) -> str {
+    "format buffer too small: needed ${err.needed} bytes, available ${err.available}"
+}
+
+// ---------------------------------------------------------------------------
+// Scale Unit
+// ---------------------------------------------------------------------------
+
+/// Byte scale unit (SI powers of 1000 and IEC powers of 1024).
+@derive(Copy, Eq, Hash, Show)
+pub enum Unit {
+    /// Single byte (`1`).
+    Byte
+    /// Kilobyte (`10^3` bytes).
+    KiloByte
+    /// Megabyte (`10^6` bytes).
+    MegaByte
+    /// Gigabyte (`10^9` bytes).
+    GigaByte
+    /// Terabyte (`10^12` bytes).
+    TeraByte
+    /// Petabyte (`10^15` bytes).
+    PetaByte
+    /// Exabyte (`10^18` bytes).
+    ExaByte
+    /// Kibibyte (`2^10` bytes).
+    KibiByte
+    /// Mebibyte (`2^20` bytes).
+    MebiByte
+    /// Gibibyte (`2^30` bytes).
+    GibiByte
+    /// Tebibyte (`2^40` bytes).
+    TebiByte
+    /// Pebibyte (`2^50` bytes).
+    PebiByte
+    /// Exbibyte (`2^60` bytes).
+    ExbiByte
+}
+
+/// Returns the number of bytes in one [[Unit]].
+@inline(always)
+pub fn Unit.bytes(u: Unit) -> u64 {
+    match u {
+        .Byte => B,
+        .KiloByte => KB,
+        .MegaByte => MB,
+        .GigaByte => GB,
+        .TeraByte => TB,
+        .PetaByte => PB,
+        .ExaByte => EB,
+        .KibiByte => KIB,
+        .MebiByte => MIB,
+        .GibiByte => GIB,
+        .TebiByte => TIB,
+        .PebiByte => PIB,
+        .ExbiByte => EIB,
+    }
+}
+
+/// Returns the canonical symbol for this [[Unit]] (`"B"`, `"kB"`, `"KiB"`, ...).
+@inline(always)
+pub fn Unit.symbol(u: Unit) -> str {
+    match u {
+        .Byte => "B",
+        .KiloByte => "kB",
+        .MegaByte => "MB",
+        .GigaByte => "GB",
+        .TeraByte => "TB",
+        .PetaByte => "PB",
+        .ExaByte => "EB",
+        .KibiByte => "KiB",
+        .MebiByte => "MiB",
+        .GibiByte => "GiB",
+        .TebiByte => "TiB",
+        .PebiByte => "PiB",
+        .ExbiByte => "EiB",
+    }
+}
+
+/// Parse a [[Unit]] from a string slice (ASCII case-insensitive, zero heap allocations).
+@inline(always)
+pub fn Unit.parse(s: str) -> Unit fails { UnitParseError } {
+    parse_unit_bytes(s)?
+}
+
+/// Parse a [[Unit]] from a byte slice (ASCII case-insensitive, zero heap allocations).
+@inline(always)
+pub fn Unit.parse_bytes(b: [u8]) -> Unit fails { UnitParseError } {
+    parse_unit_bytes(b)?
+}
+
+// ---------------------------------------------------------------------------
+// ByteSize
+// ---------------------------------------------------------------------------
+
+/// Semantic wrapper for a byte count (`u64`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ByteSize {
+    pub bytes: u64
+}
+
+/// A size of zero bytes, equal to [[ByteSize.default]].
+@inline(always)
+pub fn ByteSize.zero() -> ByteSize {
+    ByteSize { bytes: 0u64 }
+}
+
+/// The largest representable size (`std.u64.MAX` bytes).
+@inline(always)
+pub fn ByteSize.max() -> ByteSize {
+    ByteSize { bytes: std.u64.MAX }
+}
+
+/// Default byte size (`0 B`).
+@inline(always)
+pub fn ByteSize.default() -> ByteSize {
+    ByteSize { bytes: 0u64 }
+}
+
+/// Returns `true` if the byte count is zero.
+@inline(always)
+pub fn ByteSize.is_zero(bs: ByteSize) -> bool {
+    bs.bytes == 0u64
+}
+
+/// Constructs a [[ByteSize]] from a count of bytes.
+@inline(always)
+pub fn ByteSize.b(size: u64) -> ByteSize {
+    ByteSize { bytes: size }
+}
+
+/// Constructs a [[ByteSize]] from a count of kilobytes (`10^3`).
+@inline(always)
+pub fn ByteSize.kb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * KB }
+}
+
+/// Constructs a [[ByteSize]] from a count of kibibytes (`2^10`).
+@inline(always)
+pub fn ByteSize.kib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * KIB }
+}
+
+/// Constructs a [[ByteSize]] from a count of megabytes (`10^6`).
+@inline(always)
+pub fn ByteSize.mb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * MB }
+}
+
+/// Constructs a [[ByteSize]] from a count of mebibytes (`2^20`).
+@inline(always)
+pub fn ByteSize.mib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * MIB }
+}
+
+/// Constructs a [[ByteSize]] from a count of gigabytes (`10^9`).
+@inline(always)
+pub fn ByteSize.gb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * GB }
+}
+
+/// Constructs a [[ByteSize]] from a count of gibibytes (`2^30`).
+@inline(always)
+pub fn ByteSize.gib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * GIB }
+}
+
+/// Constructs a [[ByteSize]] from a count of terabytes (`10^12`).
+@inline(always)
+pub fn ByteSize.tb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * TB }
+}
+
+/// Constructs a [[ByteSize]] from a count of tebibytes (`2^40`).
+@inline(always)
+pub fn ByteSize.tib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * TIB }
+}
+
+/// Constructs a [[ByteSize]] from a count of petabytes (`10^15`).
+@inline(always)
+pub fn ByteSize.pb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * PB }
+}
+
+/// Constructs a [[ByteSize]] from a count of pebibytes (`2^50`).
+@inline(always)
+pub fn ByteSize.pib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * PIB }
+}
+
+/// Constructs a [[ByteSize]] from a count of exabytes (`10^18`).
+@inline(always)
+pub fn ByteSize.eb(size: u64) -> ByteSize {
+    ByteSize { bytes: size * EB }
+}
+
+/// Constructs a [[ByteSize]] from a count of exbibytes (`2^60`).
+@inline(always)
+pub fn ByteSize.eib(size: u64) -> ByteSize {
+    ByteSize { bytes: size * EIB }
+}
+
+/// Converts a whole number of units to a [[ByteSize]], returning `.None` on overflow.
+@inline(always)
+pub fn ByteSize.from_unit_checked(count: u64, unit: Unit) -> Option<ByteSize> {
+    let scaled: u64 = count.checked_mul(unit.bytes()) catch { std.Overflow {} => return .None }
+    .Some(ByteSize { bytes: scaled })
+}
+
+/// Returns the underlying byte count as `u64`.
+@inline(always)
+pub fn ByteSize.as_u64(bs: ByteSize) -> u64 {
+    bs.bytes
+}
+
+/// Returns byte count as kilobytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_kb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / KB.to_f64()
+}
+
+/// Returns byte count as kibibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_kib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / KIB.to_f64()
+}
+
+/// Returns byte count as megabytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_mb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / MB.to_f64()
+}
+
+/// Returns byte count as mebibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_mib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / MIB.to_f64()
+}
+
+/// Returns byte count as gigabytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_gb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / GB.to_f64()
+}
+
+/// Returns byte count as gibibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_gib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / GIB.to_f64()
+}
+
+/// Returns byte count as terabytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_tb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / TB.to_f64()
+}
+
+/// Returns byte count as tebibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_tib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / TIB.to_f64()
+}
+
+/// Returns byte count as petabytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_pb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / PB.to_f64()
+}
+
+/// Returns byte count as pebibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_pib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / PIB.to_f64()
+}
+
+/// Returns byte count as exabytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_eb(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / EB.to_f64()
+}
+
+/// Returns byte count as exbibytes (`f64`).
+@inline(always)
+pub fn ByteSize.as_eib(bs: ByteSize) -> f64 {
+    bs.bytes.to_f64() / EIB.to_f64()
+}
+
+/// Returns the size in the specified [[Unit]] (`f64`).
+@inline(always)
+pub fn ByteSize.as_unit(bs: ByteSize, unit: Unit) -> f64 {
+    bs.bytes.to_f64() / unit.bytes().to_f64()
+}
+
+// ---------------------------------------------------------------------------
+// Arithmetic
+// ---------------------------------------------------------------------------
+
+/// Adds two [[ByteSize]] values (traps on `u64` overflow).
+@inline(always)
+pub fn ByteSize.add(a: ByteSize, b: ByteSize) -> ByteSize {
+    ByteSize { bytes: a.bytes + b.bytes }
+}
+
+/// Subtracts `b` from `a` (traps on underflow).
+@inline(always)
+pub fn ByteSize.sub(a: ByteSize, b: ByteSize) -> ByteSize {
+    ByteSize { bytes: a.bytes - b.bytes }
+}
+
+/// Multiplies a [[ByteSize]] by a `u64` scalar (traps on overflow).
+@inline(always)
+pub fn ByteSize.mul(a: ByteSize, rhs: u64) -> ByteSize {
+    ByteSize { bytes: a.bytes * rhs }
+}
+
+/// Divides a [[ByteSize]] by a `u64` scalar, discarding fractional bytes (traps on divide-by-zero).
+@inline(always)
+pub fn ByteSize.div(a: ByteSize, rhs: u64) -> ByteSize {
+    ByteSize { bytes: a.bytes / rhs }
+}
+
+/// Adds two [[ByteSize]] values, returning `.None` on overflow.
+@inline(always)
+pub fn ByteSize.checked_add(a: ByteSize, b: ByteSize) -> Option<ByteSize> {
+    let sum: u64 = a.bytes.checked_add(b.bytes) catch { std.Overflow {} => return .None }
+    .Some(ByteSize { bytes: sum })
+}
+
+/// Subtracts `b` from `a`, returning `.None` if `b > a`.
+@inline(always)
+pub fn ByteSize.checked_sub(a: ByteSize, b: ByteSize) -> Option<ByteSize> {
+    let diff: u64 = a.bytes.checked_sub(b.bytes) catch { std.Overflow {} => return .None }
+    .Some(ByteSize { bytes: diff })
+}
+
+/// Multiplies `a` by a `u64` scalar, returning `.None` on overflow.
+@inline(always)
+pub fn ByteSize.checked_mul(a: ByteSize, rhs: u64) -> Option<ByteSize> {
+    let prod: u64 = a.bytes.checked_mul(rhs) catch { std.Overflow {} => return .None }
+    .Some(ByteSize { bytes: prod })
+}
+
+/// Divides `a` by a `u64` scalar, returning `.None` if `rhs == 0`.
+@inline(always)
+pub fn ByteSize.checked_div(a: ByteSize, rhs: u64) -> Option<ByteSize> {
+    let quot: u64 = a.bytes.checked_div(rhs) catch { std.DivByZero {} => return .None }
+    .Some(ByteSize { bytes: quot })
+}
+
+/// Adds two [[ByteSize]] values, saturating at `u64.MAX` on overflow.
+@inline(always)
+pub fn ByteSize.saturating_add(a: ByteSize, b: ByteSize) -> ByteSize {
+    ByteSize { bytes: a.bytes.saturating_add(b.bytes) }
+}
+
+/// Subtracts `b` from `a`, saturating at `0` on underflow.
+@inline(always)
+pub fn ByteSize.saturating_sub(a: ByteSize, b: ByteSize) -> ByteSize {
+    ByteSize { bytes: a.bytes.saturating_sub(b.bytes) }
+}
+
+/// Multiplies `a` by a `u64` scalar, saturating at `u64.MAX` on overflow.
+@inline(always)
+pub fn ByteSize.saturating_mul(a: ByteSize, rhs: u64) -> ByteSize {
+    ByteSize { bytes: a.bytes.saturating_mul(rhs) }
+}
+
+/// Sums a slice of [[ByteSize]] values (traps on overflow).
+pub fn ByteSize.sum(items: [ByteSize]) -> ByteSize {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = items.len()
+    while i < n {
+        total += items[i].bytes
+        i += 1u64
+    }
+    ByteSize { bytes: total }
+}
+
+/// Sums a slice of [[ByteSize]] values, returning `.None` on overflow.
+pub fn ByteSize.checked_sum(items: [ByteSize]) -> Option<ByteSize> {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = items.len()
+    while i < n {
+        total = total.checked_add(items[i].bytes) catch { std.Overflow {} => return .None }
+        i += 1u64
+    }
+    .Some(ByteSize { bytes: total })
+}
+
+/// Sums a slice of [[ByteSize]] values, saturating at `u64.MAX` on overflow.
+pub fn ByteSize.saturating_sum(items: [ByteSize]) -> ByteSize {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = items.len()
+    while i < n {
+        total = total.saturating_add(items[i].bytes)
+        i += 1u64
+    }
+    ByteSize { bytes: total }
+}
+
+/// Parses a [[ByteSize]] from `s` with exact `bytesize 2.9.0` semantics
+/// (saturating at `u64.MAX` on overflow).
+@inline(always)
+pub fn ByteSize.parse(s: str) -> ByteSize fails { ByteSizeError } {
+    parse_bytes(s)?
+}
+
+/// Parses a [[ByteSize]] from raw bytes with zero heap allocations and exact
+/// `bytesize 2.9.0` semantics (saturating at `u64.MAX` on overflow).
+@inline(always)
+pub fn ByteSize.parse_bytes(b: [u8]) -> ByteSize fails { ByteSizeError } {
+    parse_bytes(b)?
+}
+
+/// Parses a [[ByteSize]] from `s`, failing with [[ByteSizeErrorKind.Overflow]]
+/// if the result exceeds `u64.MAX`.
+@inline(always)
+pub fn ByteSize.parse_checked(s: str) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_checked(s)?
+}
+
+/// Parses a [[ByteSize]] from raw bytes with zero heap allocations, failing
+/// with [[ByteSizeErrorKind.Overflow]] if the result exceeds `u64.MAX`.
+@inline(always)
+pub fn ByteSize.parse_bytes_checked(b: [u8]) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_checked(b)?
+}
+
+/// Returns a formatting [[Display]] wrapper defaulting to IEC units (`1` decimal place).
+@inline(always)
+pub fn ByteSize.display(bs: ByteSize) -> Display {
+    Display { byte_size: bs, mode: .Iec, precision: 1u64 }
+}

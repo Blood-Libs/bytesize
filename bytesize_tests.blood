@@ -1,0 +1,857 @@
+/// Comprehensive unit and regression tests for `bytesize`, porting all test
+/// vectors from `bytesize 2.9.0` (`lib.rs`, `parse.rs`, `display.rs`) plus
+/// checked-overflow, IEEE-754 tie rounding, and FormatError edge cases.
+namespace bytesize
+
+// ---------------------------------------------------------------------------
+// 1. Constants, Constructors, Bounds, and Unit Metadata
+// ---------------------------------------------------------------------------
+
+test "constants_si_and_iec_exact_values" {
+    assert B == 1u64
+    assert KB == 1_000u64
+    assert MB == 1_000_000u64
+    assert GB == 1_000_000_000u64
+    assert TB == 1_000_000_000_000u64
+    assert PB == 1_000_000_000_000_000u64
+    assert EB == 1_000_000_000_000_000_000u64
+
+    assert KIB == 1_024u64
+    assert MIB == 1_048_576u64
+    assert GIB == 1_073_741_824u64
+    assert TIB == 1_099_511_627_776u64
+    assert PIB == 1_125_899_906_842_624u64
+    assert EIB == 1_152_921_504_606_846_976u64
+
+    assert kb(3u64) == 3_000u64
+    assert kib(3u64) == 3_072u64
+    assert mb(2u64) == 2_000_000u64
+    assert mib(2u64) == 2_097_152u64
+    assert gb(4u64) == 4_000_000_000u64
+    assert gib(4u64) == 4_294_967_296u64
+    assert tb(5u64) == 5_000_000_000_000u64
+    assert tib(5u64) == 5_497_558_138_880u64
+    assert pb(6u64) == 6_000_000_000_000_000u64
+    assert pib(6u64) == 6_755_399_441_055_744u64
+    assert eb(7u64) == 7_000_000_000_000_000_000u64
+    assert eib(7u64) == 8_070_450_532_247_928_832u64
+}
+
+test "byte_size_bounds_and_default" {
+    assert ByteSize.zero() == ByteSize.default()
+    assert ByteSize.zero().as_u64() == 0u64
+    assert ByteSize.max().as_u64() == std.u64.MAX
+    assert ByteSize.zero().is_zero()
+    assert ByteSize.b(0u64).is_zero()
+    assert !ByteSize.b(1u64).is_zero()
+    assert !ByteSize.max().is_zero()
+    assert ByteSize.b(0u64) == ByteSize.default()
+}
+
+test "unit_metadata_and_canonical_symbols" {
+    assert Unit.Byte.bytes() == 1u64 && Unit.Byte.symbol() == "B"
+    assert Unit.KiloByte.bytes() == KB && Unit.KiloByte.symbol() == "kB"
+    assert Unit.MegaByte.bytes() == MB && Unit.MegaByte.symbol() == "MB"
+    assert Unit.GigaByte.bytes() == GB && Unit.GigaByte.symbol() == "GB"
+    assert Unit.TeraByte.bytes() == TB && Unit.TeraByte.symbol() == "TB"
+    assert Unit.PetaByte.bytes() == PB && Unit.PetaByte.symbol() == "PB"
+    assert Unit.ExaByte.bytes() == EB && Unit.ExaByte.symbol() == "EB"
+    assert Unit.KibiByte.bytes() == KIB && Unit.KibiByte.symbol() == "KiB"
+    assert Unit.MebiByte.bytes() == MIB && Unit.MebiByte.symbol() == "MiB"
+    assert Unit.GibiByte.bytes() == GIB && Unit.GibiByte.symbol() == "GiB"
+    assert Unit.TebiByte.bytes() == TIB && Unit.TebiByte.symbol() == "TiB"
+    assert Unit.PebiByte.bytes() == PIB && Unit.PebiByte.symbol() == "PiB"
+    assert Unit.ExbiByte.bytes() == EIB && Unit.ExbiByte.symbol() == "EiB"
+
+    assert Unit.parse("B")? == .Byte
+    assert Unit.parse("kB")? == .KiloByte
+    assert Unit.parse("MB")? == .MegaByte
+    assert Unit.parse("GB")? == .GigaByte
+    assert Unit.parse("TB")? == .TeraByte
+    assert Unit.parse("PB")? == .PetaByte
+    assert Unit.parse("EB")? == .ExaByte
+    assert Unit.parse("KiB")? == .KibiByte
+    assert Unit.parse("MiB")? == .MebiByte
+    assert Unit.parse("GiB")? == .GibiByte
+    assert Unit.parse("TiB")? == .TebiByte
+    assert Unit.parse("PiB")? == .PebiByte
+    assert Unit.parse("EiB")? == .ExbiByte
+}
+
+test "unit_parse_all_abbreviations_case_insensitive" {
+    assert Unit.parse("b")? == .Byte
+    assert Unit.parse("B")? == .Byte
+    assert Unit.parse("k")? == .KiloByte
+    assert Unit.parse("K")? == .KiloByte
+    assert Unit.parse("kb")? == .KiloByte
+    assert Unit.parse("KB")? == .KiloByte
+    assert Unit.parse("Kb")? == .KiloByte
+    assert Unit.parse("kB")? == .KiloByte
+    assert Unit.parse("m")? == .MegaByte
+    assert Unit.parse("M")? == .MegaByte
+    assert Unit.parse("mb")? == .MegaByte
+    assert Unit.parse("MB")? == .MegaByte
+    assert Unit.parse("g")? == .GigaByte
+    assert Unit.parse("gb")? == .GigaByte
+    assert Unit.parse("t")? == .TeraByte
+    assert Unit.parse("tb")? == .TeraByte
+    assert Unit.parse("p")? == .PetaByte
+    assert Unit.parse("pb")? == .PetaByte
+    assert Unit.parse("e")? == .ExaByte
+    assert Unit.parse("eb")? == .ExaByte
+    assert Unit.parse("ki")? == .KibiByte
+    assert Unit.parse("KI")? == .KibiByte
+    assert Unit.parse("kib")? == .KibiByte
+    assert Unit.parse("KIB")? == .KibiByte
+    assert Unit.parse("mi")? == .MebiByte
+    assert Unit.parse("mib")? == .MebiByte
+    assert Unit.parse("gi")? == .GibiByte
+    assert Unit.parse("gib")? == .GibiByte
+    assert Unit.parse("ti")? == .TebiByte
+    assert Unit.parse("tib")? == .TebiByte
+    assert Unit.parse("pi")? == .PebiByte
+    assert Unit.parse("pib")? == .PebiByte
+    assert Unit.parse("ei")? == .ExbiByte
+    assert Unit.parse("eib")? == .ExbiByte
+}
+
+test "unit_parse_rejects_unknown_and_control_chars" {
+    assert (try Unit.parse("")).is_err()
+    assert (try Unit.parse("gibibyte")).is_err()
+    assert (try Unit.parse("xyz")).is_err()
+    assert (try Unit.parse("xb")).is_err()
+    assert (try Unit.parse("zb")).is_err()
+    assert (try Unit.parse("bib")).is_err()
+    assert (try Unit.parse("bi")).is_err()
+    assert (try Unit.parse("B\n")).is_err()
+    assert (try Unit.parse("kbb")).is_err()
+    assert (try Unit.parse("bytes")).is_err()
+    let err: UnitParseError = UnitParseError.new(2u64)
+    assert err.to_str() == "unknown byte unit at byte 2"
+}
+
+test "as_unit_and_from_unit_checked_conversions" {
+    assert ByteSize.kb(1u64).as_kb() == 1.0
+    assert ByteSize.kib(1u64).as_kib() == 1.0
+    assert ByteSize.mb(1u64).as_mb() == 1.0
+    assert ByteSize.mib(1u64).as_mib() == 1.0
+    assert ByteSize.gb(1u64).as_gb() == 1.0
+    assert ByteSize.gib(1u64).as_gib() == 1.0
+    assert ByteSize.tb(1u64).as_tb() == 1.0
+    assert ByteSize.tib(1u64).as_tib() == 1.0
+    assert ByteSize.pb(1u64).as_pb() == 1.0
+    assert ByteSize.pib(1u64).as_pib() == 1.0
+    assert ByteSize.eb(1u64).as_eb() == 1.0
+    assert ByteSize.eib(1u64).as_eib() == 1.0
+
+    assert ByteSize.gb(43u64).as_kib() == 41992187.5
+    assert ByteSize.mib(27u64).as_gb() == 0.028311552
+    assert ByteSize.tib(39u64).as_pib() == 0.0380859375
+    assert ByteSize.kib(938948u64).as_mb() == 961.482752
+    assert ByteSize.pb(4837u64).as_eib() == 4.195428726649908
+    assert ByteSize.b(2873872874893u64).as_tib() == 2.613772153284117
+
+    assert ByteSize.from_unit_checked(std.u64.MAX, .Byte) == .Some(ByteSize.max())
+    assert ByteSize.b(1536u64).as_unit(.KibiByte) == 1.5
+    assert ByteSize.from_unit_checked(0u64, .ExaByte) == .Some(ByteSize.zero())
+    assert ByteSize.from_unit_checked(15u64, .ExbiByte) == .Some(ByteSize.eib(15u64))
+    assert ByteSize.from_unit_checked(16u64, .ExbiByte) == .None
+    assert ByteSize.from_unit_checked(4u64, Unit.parse("MiB")?) == .Some(ByteSize.mib(4u64))
+    assert ByteSize.mib(4u64).as_unit(.MegaByte) == ByteSize.mib(4u64).as_mb()
+    assert ByteSize.b(17u64).as_unit(.Byte) == 17.0
+}
+
+// ---------------------------------------------------------------------------
+// 2. Arithmetic, Ordering, Equality, Hashing
+// ---------------------------------------------------------------------------
+
+test "checked_arithmetic" {
+    let max: ByteSize = ByteSize.max()
+    let one: ByteSize = ByteSize.b(1u64)
+    let zero: ByteSize = ByteSize.zero()
+
+    assert one.checked_add(one) == .Some(ByteSize.b(2u64))
+    assert max.checked_add(one) == .None
+    assert one.checked_sub(one) == .Some(zero)
+    assert zero.checked_sub(one) == .None
+    assert one.checked_mul(std.u64.MAX) == .Some(max)
+    assert max.checked_mul(2u64) == .None
+    assert ByteSize.eib(8u64).checked_mul(2u64) == .None
+    assert ByteSize.b(5u64).checked_div(2u64) == .Some(ByteSize.b(2u64))
+    assert zero.checked_div(0u64) == .None
+}
+
+test "saturating_arithmetic" {
+    let max: ByteSize = ByteSize.max()
+    let one: ByteSize = ByteSize.b(1u64)
+    let zero: ByteSize = ByteSize.zero()
+
+    assert one.saturating_add(one) == ByteSize.b(2u64)
+    assert max.saturating_add(one) == max
+    assert max.saturating_sub(one) == ByteSize.b(std.u64.MAX - 1u64)
+    assert zero.saturating_sub(one) == zero
+    assert one.saturating_mul(2u64) == ByteSize.b(2u64)
+    assert max.saturating_mul(2u64) == max
+    assert ByteSize.eib(8u64).saturating_mul(2u64) == max
+    assert max.saturating_mul(0u64) == zero
+}
+
+test "standard_arithmetic_and_sum" {
+    let x: ByteSize = ByteSize.mb(1u64)
+    let y: ByteSize = ByteSize.kb(100u64)
+
+    assert x.add(y).as_u64() == 1_100_000u64
+    assert x.sub(y).as_u64() == 900_000u64
+    assert x.mul(2u64).as_u64() == 2_000_000u64
+    assert x.div(4u64).as_u64() == 250_000u64
+    assert ByteSize.tb(1u64).sub(ByteSize.gb(4u64)) == ByteSize.gb(996u64)
+
+    let sizes: [ByteSize; 3] = [ByteSize.kb(1u64), ByteSize.mb(1u64), ByteSize.mib(1u64)]
+    assert ByteSize.sum(sizes) == ByteSize.b(KB + MB + MIB)
+    assert ByteSize.checked_sum(sizes) == .Some(ByteSize.b(KB + MB + MIB))
+    assert ByteSize.saturating_sum(sizes) == ByteSize.b(KB + MB + MIB)
+
+    let empty: [ByteSize] = []
+    assert ByteSize.sum(empty) == ByteSize.zero()
+    assert ByteSize.checked_sum(empty) == .Some(ByteSize.zero())
+
+    let overflow_arr: [ByteSize; 2] = [ByteSize.max(), ByteSize.b(1u64)]
+    assert ByteSize.checked_sum(overflow_arr) == .None
+    assert ByteSize.saturating_sum(overflow_arr) == ByteSize.max()
+}
+
+test "comparison_ord_and_hash" {
+    assert ByteSize.mb(1u64) == ByteSize.kb(1000u64)
+    assert ByteSize.mib(1u64) == ByteSize.kib(1024u64)
+    assert ByteSize.mb(1u64) != ByteSize.kib(1024u64)
+    assert ByteSize.mb(1u64).cmp(ByteSize.kib(1024u64)) == Ordering.Less
+    assert ByteSize.kib(4u64).cmp(ByteSize.kb(4u64)) == Ordering.Greater
+    assert ByteSize.b(0u64).cmp(ByteSize.tib(1u64)) == Ordering.Less
+    assert ByteSize.pib(1u64).cmp(ByteSize.eb(1u64)) == Ordering.Less
+    assert ByteSize.mb(1u64).hash() == ByteSize.kb(1000u64).hash()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Parsing (Full Upstream `parse.rs` Parity + Checked Overflow)
+// ---------------------------------------------------------------------------
+
+test "parse_when_ok_upstream" {
+    assert parse("0")? == ByteSize.b(0u64)
+    assert parse("500")? == ByteSize.b(500u64)
+    assert parse("1K")? == ByteSize.kb(1u64)
+    assert parse("1Ki")? == ByteSize.kib(1u64)
+    assert parse("1.5Ki")? == ByteSize.b(1536u64)
+    assert parse("1KiB")? == ByteSize.kib(1u64)
+    assert parse("1.5KiB")? == ByteSize.b(1536u64)
+    assert parse("3 MB")? == ByteSize.mb(3u64)
+    assert parse("4 MiB")? == ByteSize.mib(4u64)
+    assert parse("6 GB")? == ByteSize.gb(6u64)
+    assert parse("4 GiB")? == ByteSize.gib(4u64)
+    assert parse("88TB")? == ByteSize.tb(88u64)
+    assert parse("521TiB")? == ByteSize.tib(521u64)
+    assert parse("8 PB")? == ByteSize.pb(8u64)
+    assert parse("8P")? == ByteSize.pb(8u64)
+    assert parse("12 PiB")? == ByteSize.pib(12u64)
+    assert parse("15 EiB")? == ByteSize.eib(15u64)
+    assert parse("18 EB")? == ByteSize.eb(18u64)
+    assert parse("+500")? == ByteSize.b(500u64)
+}
+
+test "parse_large_integer_byte_counts_are_exact" {
+    assert parse("9007199254740993B")? == ByteSize.b(9_007_199_254_740_993u64)
+    assert parse("9007199254740993")? == ByteSize.b(9_007_199_254_740_993u64)
+    assert parse("9007199254740993.5B")? == ByteSize.b(9_007_199_254_740_993u64)
+    assert parse("9007199254740993.5")? == ByteSize.b(9_007_199_254_740_993u64)
+    assert parse("18446744073709551615")? == ByteSize.max()
+    assert parse("18446744073709551615 B")? == ByteSize.max()
+}
+
+test "parse_decimal_fractions_are_exact" {
+    // Values where f64 multiplication + truncation lost or added bytes
+    assert parse("1.001 KB")? == ByteSize.b(1_001u64)
+    assert parse("2.01 KB")? == ByteSize.b(2_010u64)
+    assert parse("4.02KB")? == ByteSize.b(4_020u64)
+    assert parse("2.03 MB")? == ByteSize.b(2_030_000u64)
+    assert parse("2.05 GB")? == ByteSize.b(2_050_000_000u64)
+    assert parse("2.01 TB")? == ByteSize.b(2_010_000_000_000u64)
+
+    // Leading and trailing decimal points
+    assert parse(".5 KB")? == ByteSize.b(500u64)
+    assert parse("1. KB")? == ByteSize.b(1_000u64)
+
+    // Floating-point rounding added 103 bytes to 1.1 EiB
+    assert parse("1.1 EiB")? == ByteSize.b(1_268_213_655_067_531_673u64)
+
+    // Arbitrarily long fractions
+    assert parse("1.000000000000000001 EB")? == ByteSize.b(EB + 1u64)
+    assert parse(".999999999999999999999999 EiB")? == ByteSize.b(EIB - 1u64)
+    assert parse("0.1234567890123456789012345 KiB")? == ByteSize.b(126u64)
+    assert parse("0.000000000000000000001 EiB")? == ByteSize.b(0u64)
+    assert parse("15.999999999999999999 EiB")? == ByteSize.b(std.u64.MAX - 1u64)
+}
+
+test "parse_saturates_on_overflow_and_parse_checked_rejects" {
+    // Parity with bytesize 2.9.0 FromStr (saturating)
+    assert parse("18446744073709551.616 KB")? == ByteSize.max()
+    assert parse("16 EiB")? == ByteSize.max()
+    assert parse("16.5 EiB")? == ByteSize.max()
+    assert parse("20000000000000000000 B")? == ByteSize.max()
+    assert parse("20000000000000000000.5 B")? == ByteSize.max()
+    assert parse("99999999999999999999")? == ByteSize.max()
+    assert parse("99999999999999999999B")? == ByteSize.max()
+
+    // Exact boundary that fits in u64 (18446744073709551.615 KB == u64.MAX)
+    assert parse_checked("18446744073709551.615 KB")? == ByteSize.max()
+    assert parse_checked("18446744073709551615")? == ByteSize.max()
+
+    // Strict checked parser returns ByteSizeErrorKind.Overflow
+    let r1: Result<ByteSize, ByteSizeError> = try parse_checked("18446744073709551.616 KB")
+    assert r1 is .Err(e1) && e1.kind == .Overflow
+    let r2: Result<ByteSize, ByteSizeError> = try parse_checked("16 EiB")
+    assert r2 is .Err(e2) && e2.kind == .Overflow
+    let r3: Result<ByteSize, ByteSizeError> = try parse_checked("16.5 EiB")
+    assert r3 is .Err(e3) && e3.kind == .Overflow
+    let r4: Result<ByteSize, ByteSizeError> = try parse_checked("20000000000000000000 B")
+    assert r4 is .Err(e4) && e4.kind == .Overflow
+    let r5: Result<ByteSize, ByteSizeError> = try parse_checked("99999999999999999999")
+    assert r5 is .Err(e5) && e5.kind == .Overflow
+    let r6: Result<ByteSize, ByteSizeError> = try parse_checked("18446744073709551616")
+    assert r6 is .Err(e6) && e6.kind == .Overflow
+}
+
+test "parse_bare_decimal_without_unit_is_bytes" {
+    assert parse("500.0")? == ByteSize.b(500u64)
+    assert parse("500")? == ByteSize.b(500u64)
+    assert parse("500.0 B")? == ByteSize.b(500u64)
+    assert parse("1.5")? == ByteSize.b(1u64)
+    assert parse("1.5 B")? == ByteSize.b(1u64)
+    assert parse("0.0")? == ByteSize.b(0u64)
+    assert parse("500.")? == ByteSize.b(500u64)
+}
+
+test "parse_surrounding_spaces_and_tabs_only" {
+    assert parse(" 12 MB")? == ByteSize.mb(12u64)
+    assert parse("12 MB ")? == ByteSize.mb(12u64)
+    assert parse("\t12 MB\t")? == ByteSize.mb(12u64)
+    assert parse("\t 1.5 KiB  \t")? == ByteSize.b(1536u64)
+    assert parse("  521TiB  ")? == ByteSize.tib(521u64)
+    assert parse(" 500 ")? == ByteSize.b(500u64)
+    assert parse(" 500.0\t")? == ByteSize.b(500u64)
+
+    // Non-space/tab whitespace is rejected
+    assert (try parse("12 MB\n")).is_err()
+    assert (try parse("\n12 MB")).is_err()
+    assert (try parse("12 MB\r\n")).is_err()
+    assert (try parse("12 MB\u{a0}")).is_err()
+    assert (try parse("500\n")).is_err()
+    assert (try parse("500.0\u{a0}")).is_err()
+    assert (try parse(" 1 000 B ")).is_err()
+    assert (try parse("   ")).is_err()
+}
+
+test "parse_only_spaces_and_tabs_between_number_and_unit" {
+    assert parse("12KB")? == ByteSize.kb(12u64)
+    assert parse("12 KB")? == ByteSize.kb(12u64)
+    assert parse("12\tKB")? == ByteSize.kb(12u64)
+    assert parse("12 \t KB")? == ByteSize.kb(12u64)
+
+    assert (try parse("12\nKB")).is_err()
+    assert (try parse("12\rKB")).is_err()
+    let vtab: [u8; 5] = [0x31u8, 0x32u8, 0x0Bu8, 0x4Bu8, 0x42u8]
+    assert (try parse_bytes(vtab)).is_err()
+    let ffeed: [u8; 5] = [0x31u8, 0x32u8, 0x0Cu8, 0x4Bu8, 0x42u8]
+    assert (try parse_bytes(ffeed)).is_err()
+    assert (try parse("12\u{a0}KB")).is_err()
+}
+
+test "parse_error_kinds_and_messages" {
+    let e_empty: Result<ByteSize, ByteSizeError> = try parse("")
+    assert e_empty is .Err(er1) && er1.kind == .ExpectedNumber
+
+    let e_alpha: Result<ByteSize, ByteSizeError> = try parse("a124GB")
+    assert e_alpha is .Err(er2) && er2.kind == .ExpectedNumber
+
+    let e_dot: Result<ByteSize, ByteSizeError> = try parse(".")
+    assert e_dot is .Err(er3) && er3.kind == .ExpectedNumber
+
+    let e_neg: Result<ByteSize, ByteSizeError> = try parse("-5 KB")
+    assert e_neg is .Err(er_neg) && er_neg.kind == .ExpectedNumber
+
+    let e_plus_unit: Result<ByteSize, ByteSizeError> = try parse("+5 KB")
+    assert e_plus_unit is .Err(er_pu) && er_pu.kind == .ExpectedNumber
+
+    let e_plus_ovf: Result<ByteSize, ByteSizeError> = try parse("+99999999999999999999")
+    assert e_plus_ovf is .Err(er_po) && er_po.kind == .ExpectedNumber
+
+    let e_multi: Result<ByteSize, ByteSizeError> = try parse("1.3.4 KB")
+    assert e_multi is .Err(er4) && er4.kind == .MultipleDecimalPoints
+
+    let e_two_dots: Result<ByteSize, ByteSizeError> = try parse("..")
+    assert e_two_dots is .Err(er_td) && er_td.kind == .MultipleDecimalPoints
+
+    let e_unit: Result<ByteSize, ByteSizeError> = try parse("12 XB")
+    assert e_unit is .Err(er5) && er5.kind == .UnknownUnit
+
+    assert (try parse("1.3 42.0 B")).is_err()
+    assert (try parse("1.3 ... B")).is_err()
+    assert (try parse("1 000 B")).is_err()
+
+    assert ByteSizeError.new(.ExpectedNumber, 0u64).to_str() == "expected a number at byte 0"
+    assert ByteSizeError.new(.MultipleDecimalPoints, 3u64).to_str() == "multiple decimal points at byte 3"
+    assert ByteSizeError.new(.UnknownUnit, 3u64).to_str() == "unknown byte unit at byte 3"
+    assert ByteSizeError.new(.Overflow, 0u64).to_str() == "byte size overflow at byte 0"
+}
+
+test "parse_bytes_range_subslice" {
+    let raw: str = "prefix|1.5 GiB|suffix"
+    let bs: ByteSize = parse_bytes_range(raw, 7u64, 14u64)?
+    assert bs == ByteSize.b(1_610_612_736u64)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Display Formatting (Full Upstream `display.rs` + `lib.rs` Parity)
+// ---------------------------------------------------------------------------
+
+test "display_all_six_styles_at_1536" {
+    let size: ByteSize = ByteSize.b(1536u64)
+    assert size.display().iec().to_str() == "1.5 KiB"
+    assert size.display().iec_short().to_str() == "1.5K"
+    assert size.display().si().to_str() == "1.5 kB"
+    assert size.display().si_short().to_str() == "1.5k"
+    assert size.display().iec_bits().to_str() == "12.0 Kib"
+    assert size.display().si_bits().to_str() == "12.3 kb"
+
+    assert to_iec_str(size) == "1.5 KiB"
+    assert to_iec_short_str(size) == "1.5K"
+    assert to_si_str(size) == "1.5 kB"
+    assert to_si_short_str(size) == "1.5k"
+    assert to_iec_bits_str(size) == "12.0 Kib"
+    assert to_si_bits_str(size) == "12.3 kb"
+}
+
+test "display_readme_examples" {
+    assert ByteSize.gib(518u64).display().iec().to_str() == "518.0 GiB"
+    assert ByteSize.gib(518u64).display().si().to_str() == "556.2 GB"
+    assert ByteSize.gib(518u64).display().iec_short().to_str() == "518.0G"
+    assert ByteSize.b(512u64).display().iec_bits().to_str() == "4.0 Kib"
+    assert ByteSize.b(512u64).display().si_bits().to_str() == "4.1 kb"
+    assert ByteSize.mib(512u64).display().si().to_str() == "536.9 MB"
+    assert ByteSize.kb(42u64).display().si_short().to_str() == "42.0k"
+}
+
+test "display_boundaries_0_999_1000_1023_1024_max" {
+    // Zero
+    assert to_iec_str(ByteSize.zero()) == "0 B"
+    assert to_si_str(ByteSize.zero()) == "0 B"
+    assert to_iec_short_str(ByteSize.zero()) == "0B"
+    assert to_si_short_str(ByteSize.zero()) == "0B"
+    assert to_iec_bits_str(ByteSize.zero()) == "0 b"
+    assert to_si_bits_str(ByteSize.zero()) == "0 b"
+
+    // 999 vs 1000
+    assert to_iec_str(ByteSize.b(999u64)) == "999 B"
+    assert to_si_str(ByteSize.b(999u64)) == "999 B"
+    assert to_iec_short_str(ByteSize.b(999u64)) == "999B"
+    assert to_si_short_str(ByteSize.b(999u64)) == "999B"
+
+    assert to_iec_str(ByteSize.b(1000u64)) == "1000 B"
+    assert to_si_str(ByteSize.b(1000u64)) == "1.0 kB"
+    assert to_iec_short_str(ByteSize.b(1000u64)) == "1000B"
+    assert to_si_short_str(ByteSize.b(1000u64)) == "1.0k"
+
+    // 1023 vs 1024
+    assert to_iec_str(ByteSize.b(1023u64)) == "1023 B"
+    assert to_si_str(ByteSize.b(1023u64)) == "1.0 kB"
+    assert to_iec_short_str(ByteSize.b(1023u64)) == "1023B"
+    assert to_si_short_str(ByteSize.b(1023u64)) == "1.0k"
+
+    assert to_iec_str(ByteSize.b(1024u64)) == "1.0 KiB"
+    assert to_si_str(ByteSize.b(1024u64)) == "1.0 kB"
+    assert to_iec_short_str(ByteSize.b(1024u64)) == "1.0K"
+    assert to_si_short_str(ByteSize.b(1024u64)) == "1.0k"
+
+    // u64::MAX
+    assert to_iec_str(ByteSize.max()) == "16.0 EiB"
+    assert to_si_str(ByteSize.max()) == "18.4 EB"
+    assert to_iec_short_str(ByteSize.max()) == "16.0E"
+    assert to_si_short_str(ByteSize.max()) == "18.4E"
+    assert to_iec_bits_str(ByteSize.max()) == "128.0 Eib"
+    assert to_si_bits_str(ByteSize.max()) == "147.6 Eb"
+}
+
+test "display_iec_si_short_upstream_suite" {
+    assert ByteSize.gib(1u64).to_iec_str() == "1.0 GiB"
+    assert ByteSize.gb(1u64).to_iec_str() == "953.7 MiB"
+    assert ByteSize.gib(1u64).to_si_str() == "1.1 GB"
+    assert ByteSize.gb(1u64).to_si_str() == "1.0 GB"
+    assert ByteSize.gib(1u64).to_iec_short_str() == "1.0G"
+    assert ByteSize.gb(1u64).to_iec_short_str() == "953.7M"
+
+    assert ByteSize.b(215u64).to_iec_str() == "215 B"
+    assert ByteSize.b(215u64).to_si_str() == "215 B"
+    assert ByteSize.kib(1u64).to_iec_str() == "1.0 KiB"
+    assert ByteSize.kib(1u64).to_si_str() == "1.0 kB"
+    assert ByteSize.kb(301u64).to_iec_str() == "293.9 KiB"
+    assert ByteSize.kb(301u64).to_si_str() == "301.0 kB"
+    assert ByteSize.mib(1u64).to_iec_str() == "1.0 MiB"
+    assert ByteSize.mib(1u64).to_si_str() == "1.0 MB"
+    assert ByteSize.mib(1907u64).to_iec_str() == "1.9 GiB"
+    assert ByteSize.mib(1908u64).to_si_str() == "2.0 GB"
+    assert ByteSize.mb(419u64).to_iec_str() == "399.6 MiB"
+    assert ByteSize.mb(419u64).to_si_str() == "419.0 MB"
+    assert ByteSize.gb(518u64).to_iec_str() == "482.4 GiB"
+    assert ByteSize.gb(518u64).to_si_str() == "518.0 GB"
+    assert ByteSize.tb(815u64).to_iec_str() == "741.2 TiB"
+    assert ByteSize.tb(815u64).to_si_str() == "815.0 TB"
+    assert ByteSize.pb(609u64).to_iec_str() == "540.9 PiB"
+    assert ByteSize.pb(609u64).to_si_str() == "609.0 PB"
+
+    assert ByteSize.kib(301u64).to_str() == "301.0 KiB"
+    assert ByteSize.mib(419u64).to_str() == "419.0 MiB"
+    assert ByteSize.gib(518u64).to_str() == "518.0 GiB"
+    assert ByteSize.tib(815u64).to_str() == "815.0 TiB"
+    assert ByteSize.pib(609u64).to_str() == "609.0 PiB"
+    assert ByteSize.eib(15u64).to_str() == "15.0 EiB"
+}
+
+test "display_bits_upstream_suite" {
+    assert ByteSize.b(127u64).to_iec_bits_str() == "1016 b"
+    assert ByteSize.b(128u64).to_iec_bits_str() == "1.0 Kib"
+    assert ByteSize.b(124u64).to_si_bits_str() == "992 b"
+    assert ByteSize.b(125u64).to_si_bits_str() == "1.0 kb"
+    assert ByteSize.kb(1u64).to_iec_bits_str() == "7.8 Kib"
+    assert ByteSize.kb(1u64).to_si_bits_str() == "8.0 kb"
+    assert ByteSize.max().to_iec_bits_str() == "128.0 Eib"
+    assert ByteSize.max().to_si_bits_str() == "147.6 Eb"
+}
+
+test "display_pebi_boundary_regression_issue_142" {
+    assert ByteSize.b(1_125_899_906_842_621u64).to_iec_str() == "1.0 PiB"
+    assert ByteSize.b(1_125_899_906_842_622u64).to_iec_str() == "1.0 PiB"
+    assert ByteSize.b(1_125_899_906_842_623u64).to_iec_str() == "1.0 PiB"
+    assert ByteSize.b(1_125_899_906_842_624u64).to_iec_str() == "1.0 PiB"
+
+    assert ByteSize.b(999_999_999_999_996u64).to_si_str() == "1.0 PB"
+    assert ByteSize.b(999_999_999_999_999u64).to_si_str() == "1.0 PB"
+    assert ByteSize.b(1_000_000_000_000_000u64).to_si_str() == "1.0 PB"
+}
+
+test "display_rounding_carries_into_next_unit" {
+    assert ByteSize.b(1_048_524u64).to_iec_str() == "1023.9 KiB"
+    assert ByteSize.b(1_048_525u64).to_iec_str() == "1.0 MiB"
+    assert ByteSize.b(1_048_575u64).to_iec_str() == "1.0 MiB"
+    assert ByteSize.gib(1u64).sub(ByteSize.b(1u64)).to_iec_str() == "1.0 GiB"
+    assert ByteSize.b(1_048_575u64).to_iec_short_str() == "1.0M"
+
+    assert ByteSize.b(999_949u64).to_si_str() == "999.9 kB"
+    assert ByteSize.b(999_950u64).to_si_str() == "1.0 MB"
+    assert ByteSize.gb(1u64).sub(ByteSize.b(1u64)).to_si_str() == "1.0 GB"
+    assert ByteSize.b(999_999u64).to_si_short_str() == "1.0M"
+
+    assert ByteSize.b(131_071u64).to_iec_bits_str() == "1.0 Mib"
+    assert ByteSize.b(124_999u64).to_si_bits_str() == "1.0 Mb"
+}
+
+test "display_precision_and_carry_honor_precision" {
+    let size: ByteSize = ByteSize.b(1_048_575u64) // 1023.9990234375 KiB
+    assert size.display().with_precision(0u64).to_str() == "1 MiB"
+    assert size.display().with_precision(2u64).to_str() == "1.00 MiB"
+    assert size.display().with_precision(3u64).to_str() == "1023.999 KiB"
+
+    // 1023.5 KiB rounds to 1024 at 0 decimal places -> carries to 1 MiB
+    assert ByteSize.b(1_048_064u64).display().with_precision(0u64).to_str() == "1 MiB"
+    assert ByteSize.b(1_048_063u64).display().with_precision(0u64).to_str() == "1023 KiB"
+
+    let m1908: ByteSize = ByteSize.mib(1908u64)
+    assert m1908.display().to_str() == "1.9 GiB"
+    assert m1908.display().with_precision(0u64).to_str() == "2 GiB"
+    assert m1908.display().with_precision(5u64).to_str() == "1.86328 GiB"
+
+    // High-precision round-trip from upstream `string_round_trip_precision`
+    let b1025: ByteSize = ByteSize.b(1025u64)
+    let rounded: str = b1025.to_str()
+    assert rounded == "1.0 KiB"
+    assert parse(rounded)? == ByteSize.kib(1u64)
+    let exact: str = b1025.display().with_precision(10u64).to_str()
+    assert exact == "1.0009765625 KiB"
+    assert parse(exact)? == b1025
+}
+
+test "display_ieee754_half_to_even_exact_parity_with_rust" {
+    // 1050.0 / 1000.0 = 1.0500000000000000444... > 1.05 => Rust prints "1.1 kB"
+    assert ByteSize.b(1050u64).to_si_str() == "1.1 kB"
+    // 1150.0 / 1000.0 = 1.1499999999999999111... < 1.15 => Rust prints "1.1 kB"
+    assert ByteSize.b(1150u64).to_si_str() == "1.1 kB"
+    // 1250.0 / 1000.0 = 1.25 exact binary tie => even digit 2 -> "1.2 kB"
+    assert ByteSize.b(1250u64).to_si_str() == "1.2 kB"
+    // 1750.0 / 1000.0 = 1.75 exact binary tie => odd digit 7 -> rounds to 8 -> "1.8 kB"
+    assert ByteSize.b(1750u64).to_si_str() == "1.8 kB"
+    // Binary IEC exact ties: 1.25 KiB (1280 B) -> "1.2 KiB", 1.75 KiB (1792 B) -> "1.8 KiB"
+    assert ByteSize.b(1280u64).to_iec_str() == "1.2 KiB"
+    assert ByteSize.b(1792u64).to_iec_str() == "1.8 KiB"
+    assert ByteSize.b(2304u64).to_iec_str() == "2.2 KiB"
+    assert ByteSize.b(2816u64).to_iec_str() == "2.8 KiB"
+}
+
+test "display_very_high_precision_beyond_53_digits" {
+    // 1.5 KiB at precision 60: 1.5 followed by 59 zeros
+    let s: str = ByteSize.b(1536u64).display().with_precision(60u64).to_str()
+    assert s.len() == 66u64 // "1." (2) + 60 digits + " KiB" (4)
+    assert s.starts_with("1.50000000000000000000")
+    assert s.ends_with("0000000000 KiB")
+}
+
+test "format_into_buffer_exact_fit_and_too_small_errors" {
+    let exact: [u8; 7] = [0u8; 7]
+    let n: u64 = format_into(ByteSize.b(1536u64), .Iec, mut exact)?
+    assert n == 7u64
+    assert std.text.from_utf8_slice(exact)? == "1.5 KiB"
+
+    let too_small: [u8; 6] = [0u8; 6]
+    let res: Result<u64, FormatError> = try format_into(ByteSize.b(1536u64), .Iec, mut too_small)
+    assert res is .Err(fe) && fe.needed == 7u64 && fe.available == 6u64
+    assert FormatError.new(7u64, 6u64).to_str() == "format buffer too small: needed 7 bytes, available 6"
+
+    // Sub-threshold buffer too small
+    let tiny: [u8; 2] = [0u8; 2]
+    let res2: Result<u64, FormatError> = try format_into(ByteSize.b(0u64), .Iec, mut tiny)
+    assert res2 is .Err(fe2) && fe2.needed == 3u64 && fe2.available == 2u64
+
+    // Precision 0 buffer too small
+    let tiny0: [u8; 4] = [0u8; 4]
+    let res3: Result<u64, FormatError> = try format_into_precision(ByteSize.b(1_048_575u64), .Iec, 0u64, mut tiny0)
+    assert res3 is .Err(fe3) && fe3.needed == 5u64 && fe3.available == 4u64
+}
+
+test "to_and_from_str_roundtrip_upstream" {
+    let gigabytes: ByteSize = parse("128GB")?
+    assert gigabytes == ByteSize.gb(128u64)
+    assert parse("128000000000")? == ByteSize.gb(128u64)
+
+    let gibibytes: ByteSize = parse("128.000 GiB")?
+    assert parse(gibibytes.to_str())? == ByteSize.gib(128u64)
+}
+
+test "parse_leading_zeros_and_trailing_fraction_zeros" {
+    assert parse("0000")? == ByteSize.zero()
+    assert parse("0000000000000000000000005 KB")? == ByteSize.kb(5u64)
+    assert parse("0001.5000000 KiB")? == ByteSize.b(1536u64)
+    assert parse("000.250000 MiB")? == ByteSize.kib(256u64)
+    assert parse("00000000000000000000000000000000")? == ByteSize.zero()
+    assert parse_checked("0000000000000000000000005 KB")? == ByteSize.kb(5u64)
+    assert parse_checked("000000000000000000000018446744073709551615")? == ByteSize.max()
+}
+
+test "parse_all_unit_suffix_forms_and_mixed_case" {
+    assert parse("2b")? == ByteSize.b(2u64)
+    assert parse("2B")? == ByteSize.b(2u64)
+    assert parse("2.5k")? == ByteSize.b(2_500u64)
+    assert parse("2.5K")? == ByteSize.b(2_500u64)
+    assert parse("2.5kB")? == ByteSize.b(2_500u64)
+    assert parse("2.5Kb")? == ByteSize.b(2_500u64)
+    assert parse("2.5KB")? == ByteSize.b(2_500u64)
+    assert parse("2.5Ki")? == ByteSize.b(2_560u64)
+    assert parse("2.5kI")? == ByteSize.b(2_560u64)
+    assert parse("2.5kIb")? == ByteSize.b(2_560u64)
+    assert parse("2.5m")? == ByteSize.b(2_500_000u64)
+    assert parse("2.5mb")? == ByteSize.b(2_500_000u64)
+    assert parse("2.5mi")? == ByteSize.b(2_621_440u64)
+    assert parse("2.5mIb")? == ByteSize.b(2_621_440u64)
+    assert parse("2.5g")? == ByteSize.b(2_500_000_000u64)
+    assert parse("2.5gb")? == ByteSize.b(2_500_000_000u64)
+    assert parse("2.5gi")? == ByteSize.b(2_684_354_560u64)
+    assert parse("2.5gIb")? == ByteSize.b(2_684_354_560u64)
+    assert parse("2.5t")? == ByteSize.b(2_500_000_000_000u64)
+    assert parse("2.5tb")? == ByteSize.b(2_500_000_000_000u64)
+    assert parse("2.5ti")? == ByteSize.b(2_748_779_069_440u64)
+    assert parse("2.5tIb")? == ByteSize.b(2_748_779_069_440u64)
+    assert parse("2.5p")? == ByteSize.b(2_500_000_000_000_000u64)
+    assert parse("2.5pb")? == ByteSize.b(2_500_000_000_000_000u64)
+    assert parse("2.5pi")? == ByteSize.b(2_814_749_767_106_560u64)
+    assert parse("2.5pIb")? == ByteSize.b(2_814_749_767_106_560u64)
+    assert parse("2.5e")? == ByteSize.b(2_500_000_000_000_000_000u64)
+    assert parse("2.5eb")? == ByteSize.b(2_500_000_000_000_000_000u64)
+    assert parse("2.5ei")? == ByteSize.b(2_882_303_761_517_117_440u64)
+    assert parse("2.5eIb")? == ByteSize.b(2_882_303_761_517_117_440u64)
+}
+
+test "display_builder_mode_switching_and_precision" {
+    let d: Display = ByteSize.b(1536u64).display()
+    assert d.to_str() == "1.5 KiB"
+    assert d.si().to_str() == "1.5 kB"
+    assert d.si().iec_short().to_str() == "1.5K"
+    assert d.iec_short().si_short().to_str() == "1.5k"
+    assert d.si_short().iec_bits().to_str() == "12.0 Kib"
+    assert d.iec_bits().si_bits().to_str() == "12.3 kb"
+    assert d.si_bits().iec().with_precision(2u64).to_str() == "1.50 KiB"
+    assert d.with_precision(3u64).si().to_str() == "1.536 kB"
+}
+
+test "display_all_scale_transitions_iec_and_si" {
+    // Every IEC scale step
+    assert ByteSize.b(KIB - 1u64).to_iec_str() == "1023 B"
+    assert ByteSize.b(KIB).to_iec_str() == "1.0 KiB"
+    assert ByteSize.b(MIB - 1u64).to_iec_str() == "1.0 MiB"
+    assert ByteSize.b(MIB).to_iec_str() == "1.0 MiB"
+    assert ByteSize.b(GIB - 1u64).to_iec_str() == "1.0 GiB"
+    assert ByteSize.b(GIB).to_iec_str() == "1.0 GiB"
+    assert ByteSize.b(TIB - 1u64).to_iec_str() == "1.0 TiB"
+    assert ByteSize.b(TIB).to_iec_str() == "1.0 TiB"
+    assert ByteSize.b(PIB - 1u64).to_iec_str() == "1.0 PiB"
+    assert ByteSize.b(PIB).to_iec_str() == "1.0 PiB"
+    assert ByteSize.b(EIB - 1u64).to_iec_str() == "1.0 EiB"
+    assert ByteSize.b(EIB).to_iec_str() == "1.0 EiB"
+
+    // Every SI scale step
+    assert ByteSize.b(KB - 1u64).to_si_str() == "999 B"
+    assert ByteSize.b(KB).to_si_str() == "1.0 kB"
+    assert ByteSize.b(MB - 1u64).to_si_str() == "1.0 MB"
+    assert ByteSize.b(MB).to_si_str() == "1.0 MB"
+    assert ByteSize.b(GB - 1u64).to_si_str() == "1.0 GB"
+    assert ByteSize.b(GB).to_si_str() == "1.0 GB"
+    assert ByteSize.b(TB - 1u64).to_si_str() == "1.0 TB"
+    assert ByteSize.b(TB).to_si_str() == "1.0 TB"
+    assert ByteSize.b(PB - 1u64).to_si_str() == "1.0 PB"
+    assert ByteSize.b(PB).to_si_str() == "1.0 PB"
+    assert ByteSize.b(EB - 1u64).to_si_str() == "1.0 EB"
+    assert ByteSize.b(EB).to_si_str() == "1.0 EB"
+}
+
+test "display_short_modes_all_scales" {
+    assert ByteSize.b(0u64).to_iec_short_str() == "0B"
+    assert ByteSize.b(999u64).to_si_short_str() == "999B"
+    assert ByteSize.b(1023u64).to_iec_short_str() == "1023B"
+    assert ByteSize.kib(1u64).to_iec_short_str() == "1.0K"
+    assert ByteSize.kb(1u64).to_si_short_str() == "1.0k"
+    assert ByteSize.mib(2u64).to_iec_short_str() == "2.0M"
+    assert ByteSize.mb(2u64).to_si_short_str() == "2.0M"
+    assert ByteSize.gib(3u64).to_iec_short_str() == "3.0G"
+    assert ByteSize.gb(3u64).to_si_short_str() == "3.0G"
+    assert ByteSize.tib(4u64).to_iec_short_str() == "4.0T"
+    assert ByteSize.tb(4u64).to_si_short_str() == "4.0T"
+    assert ByteSize.pib(5u64).to_iec_short_str() == "5.0P"
+    assert ByteSize.pb(5u64).to_si_short_str() == "5.0P"
+    assert ByteSize.eib(6u64).to_iec_short_str() == "6.0E"
+    assert ByteSize.eb(6u64).to_si_short_str() == "6.0E"
+}
+
+test "display_precision_zero_and_multi_decimal_carry" {
+    assert ByteSize.b(1_024u64).display().with_precision(0u64).to_str() == "1 KiB"
+    assert ByteSize.b(1_536u64).display().with_precision(0u64).to_str() == "2 KiB" // 1.5 ties to even 2
+    assert ByteSize.b(2_560u64).display().with_precision(0u64).to_str() == "2 KiB" // 2.5 ties to even 2
+    assert ByteSize.b(3_584u64).display().with_precision(0u64).to_str() == "4 KiB" // 3.5 ties to even 4
+    assert ByteSize.b(999_999u64).display().si().with_precision(2u64).to_str() == "1.00 MB"
+    assert ByteSize.b(999_994u64).display().si().with_precision(2u64).to_str() == "999.99 kB"
+    assert ByteSize.b(999_995u64).display().si().with_precision(2u64).to_str() == "1.00 MB"
+}
+
+test "bytesize_sort_and_map_collections" {
+    let v: Vec<ByteSize> = [
+        ByteSize.gib(1u64),
+        ByteSize.kb(1u64),
+        ByteSize.gb(1u64),
+        ByteSize.zero(),
+        ByteSize.kib(1u64),
+        ByteSize.max(),
+    ]
+    v.sort()
+    assert v[0u64] == ByteSize.zero()
+    assert v[1u64] == ByteSize.kb(1u64)
+    assert v[2u64] == ByteSize.kib(1u64)
+    assert v[3u64] == ByteSize.gb(1u64)
+    assert v[4u64] == ByteSize.gib(1u64)
+    assert v[5u64] == ByteSize.max()
+
+    let m: Map<ByteSize, u64> = Map.new()
+    m.insert(ByteSize.mb(1u64), 42u64)
+    assert m.lookup(ByteSize.kb(1000u64)) == .Some(42u64)
+    assert m.lookup(ByteSize.mib(1u64)) == .None
+
+    let um: Map<Unit, u64> = Map.new()
+    um.insert(.KibiByte, 1024u64)
+    um.insert(.KiloByte, 1000u64)
+    assert um.lookup(.KibiByte) == .Some(1024u64)
+    assert um.lookup(.KiloByte) == .Some(1000u64)
+}
+
+test "bytesize_methods_parse_and_format_into" {
+    let bs: ByteSize = ByteSize.parse("256.75 MB")?
+    assert bs == ByteSize.b(256_750_000u64)
+    assert ByteSize.parse_bytes("8.125 MiB")? == ByteSize.b(8_519_680u64)
+    assert ByteSize.parse_checked("3.25 PiB")? == ByteSize.b(3_659_174_697_238_528u64)
+    assert ByteSize.parse_bytes_checked("12.4 TB")? == ByteSize.b(12_400_000_000_000u64)
+
+    let buf: [u8; 32] = [0u8; 32]
+    let n: u64 = bs.format_into(.Si, mut buf)?
+    assert std.bytes.eq(buf[0u64..n], "256.8 MB")
+    let n2: u64 = bs.format_into_precision(.Si, 2u64, mut buf)?
+    assert std.bytes.eq(buf[0u64..n2], "256.75 MB")
+}
+
+test "format_into_all_modes_exact_buffer_boundary" {
+    let modes: [DisplayMode; 6] = [.Iec, .IecShort, .Si, .SiShort, .IecBits, .SiBits]
+    let bs: ByteSize = ByteSize.gib(518u64)
+    let big: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let mode: DisplayMode = modes[i]
+        let exact_len: u64 = format_into(bs, mode, mut big)?
+        // Exact-size subslice succeeds
+        let n_ok: u64 = format_into(bs, mode, mut big[0u64..exact_len])?
+        assert n_ok == exact_len
+        // One byte shorter fails with exact needed/available
+        let res: Result<u64, FormatError> = try format_into(bs, mode, mut big[0u64..exact_len - 1u64])
+        assert res is .Err(fe) && fe.needed == exact_len && fe.available == exact_len - 1u64
+        i += 1u64
+    }
+}
+
+test "parse_rejects_malformed_edge_cases" {
+    assert (try parse(" ")).is_err()
+    assert (try parse("\t")).is_err()
+    assert (try parse(" \t \t ")).is_err()
+    assert (try parse("B")).is_err()
+    assert (try parse("KiB")).is_err()
+    assert (try parse(". B")).is_err()
+    assert (try parse("1.2.3")).is_err()
+    assert (try parse("1..0 KB")).is_err()
+    assert (try parse("100 KB extra")).is_err()
+    assert (try parse("100 KB 200")).is_err()
+    assert (try parse("100_000 B")).is_err()
+    assert (try parse("1e3 B")).is_err()
+    assert (try parse("0x10 B")).is_err()
+    assert (try parse("NaN")).is_err()
+    assert (try parse("inf")).is_err()
+    assert (try parse("-0")).is_err()
+    assert (try parse("-1")).is_err()
+    assert (try parse("+")).is_err()
+    assert (try parse("+1.5 KB")).is_err()
+}
+
+test "parse_checked_overflow_at_exact_u64_max_plus_one" {
+    // u64::MAX = 18_446_744_073_709_551_615
+    assert parse_checked("18446744073709551615 B")? == ByteSize.max()
+    assert parse_checked("18446744073709551615.999 B")? == ByteSize.max()
+    let r_b: Result<ByteSize, ByteSizeError> = try parse_checked("18446744073709551616 B")
+    assert r_b is .Err(e1) && e1.kind == .Overflow
+
+    // 15.999999999999999999 EiB = u64::MAX - 1 fits; 16.0 EiB overflows by 1 byte
+    assert parse_checked("15.999999999999999999 EiB")? == ByteSize.b(std.u64.MAX - 1u64)
+    let r_eib: Result<ByteSize, ByteSizeError> = try parse_checked("16.0 EiB")
+    assert r_eib is .Err(e2) && e2.kind == .Overflow
+
+    // 18.446744073709551615 EB = u64::MAX fits; 18.446744073709551616 EB overflows by 1 byte
+    assert parse_checked("18.446744073709551615 EB")? == ByteSize.max()
+    let r_eb: Result<ByteSize, ByteSizeError> = try parse_checked("18.446744073709551616 EB")
+    assert r_eb is .Err(e3) && e3.kind == .Overflow
+}
+
+test "display_precision_general_all_six_modes" {
+    let bs: ByteSize = ByteSize.b(1_234_567u64)
+    assert bs.display().iec().with_precision(2u64).to_str() == "1.18 MiB"
+    assert bs.display().iec_short().with_precision(2u64).to_str() == "1.18M"
+    assert bs.display().si().with_precision(2u64).to_str() == "1.23 MB"
+    assert bs.display().si_short().with_precision(2u64).to_str() == "1.23M"
+    assert bs.display().iec_bits().with_precision(2u64).to_str() == "9.42 Mib"
+    assert bs.display().si_bits().with_precision(2u64).to_str() == "9.88 Mb"
+}

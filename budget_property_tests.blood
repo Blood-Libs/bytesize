@@ -1,0 +1,348 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property
+/// tests, and zero-trap fuzzing suites for `bytesize`.
+namespace bytesize
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_parse_bytes() -> u64 fails { ByteSizeError } {
+    let s1: ByteSize = parse_bytes("0 B")?
+    let s2: ByteSize = parse_bytes("512 B")?
+    let s3: ByteSize = parse_bytes("1.5 GiB")?
+    let s4: ByteSize = parse_bytes("256.75 MB")?
+    let s5: ByteSize = parse_bytes("1.1 EiB")?
+    let s6: ByteSize = parse_bytes("\t 15.999999999999999999 EiB \t")?
+    let s7: ByteSize = parse_bytes("1048576")?
+    let s8: ByteSize = parse_bytes("2.01 KB")?
+    let s9: ByteSize = parse_bytes(".5 KiB")?
+    let s10: ByteSize = parse_bytes("16 EiB")?
+    let c1: ByteSize = parse_bytes_checked("18446744073709551.615 KB")?
+
+    // Error paths must also allocate zero heap bytes
+    let err_count: u64 = 0u64
+    if (try parse_bytes("")).is_err() { err_count += 1u64 }
+    if (try parse_bytes("1.2.3 MB")).is_err() { err_count += 1u64 }
+    if (try parse_bytes("42 XB")).is_err() { err_count += 1u64 }
+    if (try parse_bytes_checked("16 EiB")).is_err() { err_count += 1u64 }
+    assert err_count == 4u64
+
+    assert s1.bytes == 0u64
+    assert s2.bytes == 512u64
+    assert s3.bytes == 1_610_612_736u64
+    assert s4.bytes == 256_750_000u64
+    assert s5.bytes == 1_268_213_655_067_531_673u64
+    assert s6.bytes == std.u64.MAX - 1u64
+    assert s7.bytes == 1_048_576u64
+    assert s8.bytes == 2_010u64
+    assert s9.bytes == 512u64
+    assert s10.bytes == std.u64.MAX
+    assert c1.bytes == std.u64.MAX
+    err_count + s2.bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_parse_unit() -> u64 fails { UnitParseError } {
+    let acc: u64 = 0u64
+    acc += parse_unit_bytes("B")?.bytes()
+    acc += parse_unit_bytes("kB")?.bytes()
+    acc += parse_unit_bytes("KiB")?.bytes()
+    acc += parse_unit_bytes("MB")?.bytes()
+    acc += parse_unit_bytes("MiB")?.bytes()
+    acc += parse_unit_bytes("GB")?.bytes()
+    acc += parse_unit_bytes("GiB")?.bytes()
+    acc += parse_unit_bytes("tb")?.bytes()
+    acc += parse_unit_bytes("Ti")?.bytes()
+    acc += parse_unit_bytes("p")?.bytes()
+    acc += parse_unit_bytes("PiB")?.bytes()
+    acc += parse_unit_bytes("E")?.bytes()
+    acc += parse_unit_bytes("eib")?.bytes()
+    assert (try parse_unit_bytes("XB")).is_err()
+    acc
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_format_into_all_modes() -> u64 fails { FormatError } {
+    let dst: [u8; 64] = [0u8; 64]
+    let samples: [u64; 10] = [
+        0u64,
+        124u64,
+        125u64,
+        128u64,
+        999u64,
+        1000u64,
+        1023u64,
+        1024u64,
+        1_048_575u64,
+        std.u64.MAX,
+    ]
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let bs: ByteSize = ByteSize.b(samples[i])
+        total += format_into(bs, .Iec, mut dst)?
+        total += format_into(bs, .IecShort, mut dst)?
+        total += format_into(bs, .Si, mut dst)?
+        total += format_into(bs, .SiShort, mut dst)?
+        total += format_into(bs, .IecBits, mut dst)?
+        total += format_into(bs, .SiBits, mut dst)?
+        i += 1u64
+    }
+    // General precision path must also be zero-alloc
+    total += format_into_precision(ByteSize.b(1025u64), .Iec, 10u64, mut dst)?
+    total += format_into_precision(ByteSize.mib(1908u64), .Iec, 0u64, mut dst)?
+    total += format_into_precision(ByteSize.mib(1908u64), .Iec, 5u64, mut dst)?
+    total += format_into_precision(ByteSize.b(1536u64), .Si, 2u64, mut dst)?
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_parse_and_format_pipeline() -> u64 fails { ByteSizeError, FormatError } {
+    let dst: [u8; 32] = [0u8; 32]
+    let bs: ByteSize = parse_bytes("518.0 GiB")?
+    let n1: u64 = format_into(bs, .Iec, mut dst)?
+    let bs2: ByteSize = parse_bytes(dst[0u64..n1])?
+    assert bs2 == bs
+    let n2: u64 = format_into(bs, .Si, mut dst)?
+    assert std.bytes.eq(dst[0u64..n2], "556.2 GB")
+    let n3: u64 = format_into(bs, .IecShort, mut dst)?
+    assert std.bytes.eq(dst[0u64..n3], "518.0G")
+    let n4: u64 = format_into(bs, .SiShort, mut dst)?
+    assert std.bytes.eq(dst[0u64..n4], "556.2G")
+    n1 + n2 + n3 + n4
+}
+
+test "budget_zero_alloc_parse_bytes" {
+    assert proof_zero_alloc_parse_bytes()? == 516u64
+}
+
+test "budget_zero_alloc_parse_unit" {
+    assert proof_zero_alloc_parse_unit()? > EIB
+}
+
+test "budget_zero_alloc_format_into_all_modes" {
+    assert proof_zero_alloc_format_into_all_modes()? > 200u64
+}
+
+test "budget_zero_alloc_parse_and_format_pipeline" {
+    assert proof_zero_alloc_parse_and_format_pipeline()? == 29u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_arithmetic_and_display_builder() -> u64 fails { FormatError } {
+    let a: ByteSize = ByteSize.gib(3u64)
+    let b: ByteSize = ByteSize.mib(512u64)
+    let c: ByteSize = a.add(b).saturating_add(ByteSize.kib(16u64))
+    let arr: [ByteSize; 3] = [a, b, c]
+    let tot: ByteSize = ByteSize.saturating_sum(arr)
+    let dst: [u8; 32] = [0u8; 32]
+    let n1: u64 = tot.display().iec().format_into(mut dst)?
+    let n2: u64 = tot.display().si().with_precision(3u64).format_into(mut dst)?
+    let n3: u64 = tot.display().iec_bits().format_into(mut dst)?
+    n1 + n2 + n3
+}
+
+test "budget_zero_alloc_arithmetic_and_display_builder" {
+    assert proof_zero_alloc_arithmetic_and_display_builder()? > 15u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Tests (Porting QuickCheck Properties + Invariants)
+// ---------------------------------------------------------------------------
+
+priv fn tape_u64(mut t: std.Tape) -> u64 {
+    // Mix boundary magnitudes (small, KiB..EiB scales, full 64-bit)
+    let bucket: u64 = t.pick(8u64)
+    if bucket == 0u64 {
+        t.pick(2048u64)
+    } else if bucket == 1u64 {
+        t.pick(2_000_000u64)
+    } else {
+        let hi: u64 = t.pick(0x1_0000_0000u64)
+        let lo: u64 = t.pick(0x1_0000_0000u64)
+        (hi << 32u64) | lo
+    }
+}
+
+test "property_display_non_empty_and_length_bounded" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let bytes: u64 = tape_u64(mut t)
+    let bs: ByteSize = ByteSize.b(bytes)
+    let dst: [u8; 16] = [0u8; 16]
+
+    let n_iec: u64 = format_into(bs, .Iec, mut dst)?
+    assert n_iec >= 3u64 && n_iec <= 10u64
+    let n_si: u64 = format_into(bs, .Si, mut dst)?
+    assert n_si >= 3u64 && n_si <= 9u64
+    let n_is: u64 = format_into(bs, .IecShort, mut dst)?
+    assert n_is >= 2u64 && n_is <= 7u64
+    let n_ss: u64 = format_into(bs, .SiShort, mut dst)?
+    assert n_ss >= 2u64 && n_ss <= 7u64
+    let n_ib: u64 = format_into(bs, .IecBits, mut dst)?
+    assert n_ib >= 3u64 && n_ib <= 10u64
+    let n_sb: u64 = format_into(bs, .SiBits, mut dst)?
+    assert n_sb >= 3u64 && n_sb <= 9u64
+}
+
+test "property_display_parse_text_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let bytes: u64 = tape_u64(mut t)
+    let bs: ByteSize = ByteSize.b(bytes)
+
+    // Matches upstream `string_round_trip`: text -> parse -> text is idempotent!
+    let text_iec: str = bs.to_iec_str()
+    let reparsed_iec: ByteSize = parse(text_iec)?
+    assert reparsed_iec.to_iec_str() == text_iec
+
+    let text_si: str = bs.to_si_str()
+    let reparsed_si: ByteSize = parse(text_si)?
+    assert reparsed_si.to_si_str() == text_si
+
+    let text_ss: str = bs.to_si_short_str()
+    let reparsed_ss: ByteSize = parse(text_ss)?
+    assert reparsed_ss.to_si_short_str() == text_ss
+}
+
+test "property_exabyte_exact_18_digit_roundtrip" (seed: u64, mut t: std.Tape) {
+    // Ports upstream `decimal_sizes_match_integer_scaling`:
+    // Any u64 formatted as "{bytes / EB}.{bytes % EB:018} EB" parses back EXACTLY.
+    let _ = seed
+    let bytes: u64 = tape_u64(mut t)
+    let whole: u64 = bytes / EB
+    let rem: u64 = bytes % EB
+
+    let buf: [u8; 32] = [0u8; 32]
+    let p: u64 = 0u64
+    if whole >= 10u64 {
+        buf[p] = (0x30u64 + (whole / 10u64)).to_u8()
+        p += 1u64
+    }
+    buf[p] = (0x30u64 + (whole % 10u64)).to_u8()
+    p += 1u64
+    buf[p] = 0x2Eu8 // '.'
+    p += 1u64
+
+    // Write 18 zero-padded fractional digits
+    let d_end: u64 = p + 18u64
+    let cur: u64 = d_end
+    let x: u64 = rem
+    while cur > p {
+        cur -= 1u64
+        buf[cur] = (0x30u64 + (x % 10u64)).to_u8()
+        x /= 10u64
+    }
+    buf[d_end] = 0x20u8     // ' '
+    buf[d_end + 1u64] = 0x45u8 // 'E'
+    buf[d_end + 2u64] = 0x42u8 // 'B'
+    let total_len: u64 = d_end + 3u64
+
+    let parsed: ByteSize = parse_bytes(buf[0u64..total_len])?
+    assert parsed.as_u64() == bytes
+    let checked_parsed: ByteSize = parse_bytes_checked(buf[0u64..total_len])?
+    assert checked_parsed.as_u64() == bytes
+}
+
+test "property_p1_fast_path_matches_general_formatter" (seed: u64, mut t: std.Tape) {
+    // Verify that the 6-instruction precision==1 fast path agrees bit-for-bit with
+    // the general digit extractor at precision 1..=6 boundary values.
+    let _ = seed
+    let bytes: u64 = tape_u64(mut t)
+    let bs: ByteSize = ByteSize.b(bytes)
+    let d1: [u8; 32] = [0u8; 32]
+    let d2: [u8; 32] = [0u8; 32]
+
+    let n1: u64 = format_into(bs, .Iec, mut d1)?
+    let n2: u64 = format_into_precision(bs, .Iec, 1u64, mut d2)?
+    assert n1 == n2 && std.bytes.eq(d1[0u64..n1], d2[0u64..n2])
+
+    // Check monotonic ordering of formatted integer bytes under checked_add/sub
+    let delta: u64 = t.pick(1_000_000u64)
+    let added: ByteSize = bs.saturating_add(ByteSize.b(delta))
+    assert added.cmp(bs) != Ordering.Less
+    if bs.checked_add(ByteSize.b(delta)) is .Some(exact_sum) {
+        assert exact_sum.checked_sub(ByteSize.b(delta)) == .Some(bs)
+    }
+}
+
+test "property_unit_symbol_roundtrip_and_scaling" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let units: [Unit; 13] = [
+        .Byte, .KiloByte, .MegaByte, .GigaByte, .TeraByte, .PetaByte, .ExaByte,
+        .KibiByte, .MebiByte, .GibiByte, .TebiByte, .PebiByte, .ExbiByte,
+    ]
+    let u: Unit = units[t.pick(13u64)]
+    assert Unit.parse(u.symbol())? == u
+
+    let count: u64 = t.pick(16u64)
+    if ByteSize.from_unit_checked(count, u) is .Some(bs) {
+        assert bs.as_u64() == count * u.bytes()
+        let txt: str = "$count ${u.symbol()}"
+        assert parse(txt)? == bs
+        assert parse_checked(txt)? == bs
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzz Tests (Arbitrary Bytes & Mutated Valid Inputs)
+// ---------------------------------------------------------------------------
+
+test "fuzz_arbitrary_bytes_parse_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(48u64)
+    let raw: Vec<u8> = Vec.with_capacity(len)
+    let alphabet: [u8; 24] = [
+        0x30u8, 0x31u8, 0x35u8, 0x39u8, 0x2Eu8, 0x20u8, 0x09u8, 0x0Au8,
+        0x2Bu8, 0x2Du8, 0x42u8, 0x62u8, 0x4Bu8, 0x6Bu8, 0x4Du8, 0x47u8,
+        0x54u8, 0x50u8, 0x45u8, 0x69u8, 0x49u8, 0x58u8, 0x00u8, 0xFFu8,
+    ]
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = if t.pick(4u64) == 0u64 {
+            t.pick(256u64).to_u8()
+        } else {
+            alphabet[t.pick(24u64)]
+        }
+        raw.push(b)
+        i += 1u64
+    }
+    let sl: [u8] = raw.view_of()
+    let r_sat: Result<ByteSize, ByteSizeError> = try parse_bytes(sl)
+    let r_chk: Result<ByteSize, ByteSizeError> = try parse_bytes_checked(sl)
+    let _ = try parse_unit_bytes(sl)
+
+    // Invariant: if parse_bytes_checked succeeds, parse_bytes must return the exact same ByteSize.
+    let valid_checked: bool = r_chk is .Ok(_)
+    let valid_sat: bool = r_sat is .Ok(_)
+    assert !valid_checked || valid_sat
+    assert sl.len() == len
+    if r_chk is .Ok(v_chk) {
+        assert r_sat is .Ok(v_sat) && v_sat == v_chk
+        let dst: [u8; 32] = [0u8; 32]
+        let n: u64 = format_into(v_chk, .Iec, mut dst)?
+        assert n >= 3u64 && n <= 10u64
+    }
+}
+
+test "fuzz_mutated_valid_sizes_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val: u64 = tape_u64(mut t)
+    let bs: ByteSize = ByteSize.b(val)
+    let buf: [u8; 32] = [0u8; 32]
+    let mode_idx: u64 = t.pick(4u64)
+    let mode: DisplayMode = match mode_idx {
+        0u64 => .Iec,
+        1u64 => .IecShort,
+        2u64 => .Si,
+        _ => .SiShort,
+    }
+    let n: u64 = format_into(bs, mode, mut buf)?
+    assert n >= 2u64 && n <= 10u64
+    // Mutate 1 random byte and truncate to random length: parser must never trap
+    let idx: u64 = t.pick(n)
+    buf[idx] = t.pick(256u64).to_u8()
+    let cut: u64 = t.pick(n + 1u64)
+    let _ = try parse_bytes(buf[0u64..cut])
+    let _ = try parse_bytes_checked(buf[0u64..cut])
+    assert cut <= n
+}

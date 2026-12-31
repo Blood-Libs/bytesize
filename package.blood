@@ -1,0 +1,14 @@
+/// Pure Blood zero-allocation byte count library with full semantic parity
+/// against `bytesize 2.9.0` (`ByteSize`, `Unit`, SI/IEC constants and helpers,
+/// exact integer decimal-fraction parser `parse`/`parse_bytes`/`parse_checked`,
+/// IEEE-754 exact `Display` formatter across all 6 modes `iec`, `iec_short`,
+/// `si`, `si_short`, `iec_bits`, `si_bits` with arbitrary precision and
+/// zero-allocation `format_into`, checked/saturating arithmetic, `Ord`, `Hash`).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "bytesize"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

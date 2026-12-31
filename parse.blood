@@ -1,0 +1,358 @@
+/// Zero-allocation byte size and unit parsers with 100% parity against `bytesize 2.9.0`.
+///
+/// Key properties:
+/// - **Exact integer decimal scaling** (`scaled_bytes`): multiplies `whole.fraction`
+///   right-to-left using pure `u64` arithmetic without `f64` rounding drift (exact
+///   for `2.01 KB`, `1.1 EiB`, `9007199254740993 B`, and arbitrarily long fractions).
+/// - **Strict whitespace rules**: only ASCII space (`' '`, `0x20`) and horizontal tab
+///   (`'\t'`, `0x09`) are trimmed around the input or accepted between number and unit;
+///   `\n`, `\r`, `\v`, `\f`, and non-ASCII whitespace (e.g. NBSP `\u{a0}`) are rejected.
+/// - **Two overflow modes**:
+///   - `parse` / `parse_bytes`: exact parity with `bytesize 2.9.0` (`FromStr`),
+///     saturating at `u64.MAX` on overflow.
+///   - `parse_checked` / `parse_bytes_checked`: fails with `ByteSizeErrorKind.Overflow`
+///     when the parsed byte count exceeds `u64.MAX`.
+/// - **Zero heap allocations**: proven under `@budget(max_heap_allocs: 0)`.
+namespace bytesize
+
+@inline(always)
+priv fn is_ws(c: u8) -> bool {
+    c == 0x20u8 || c == 0x09u8
+}
+
+@inline(always)
+priv fn is_digit(c: u8) -> bool {
+    c >= 0x30u8 && c <= 0x39u8
+}
+
+/// ASCII lowercase fold: maps `A..=Z` to `a..=z`, leaves all other bytes unchanged.
+/// Note: for non-ASCII or control bytes this avoids false collisions with `a..=z`.
+@inline(always)
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 0x41u8 && c <= 0x5Au8 { c + 0x20u8 } else { c }
+}
+
+/// Parse a [[Unit]] from raw bytes `[start..end]` with zero heap allocations.
+@inline
+priv fn parse_unit_slice(b: [u8], start: u64, end: u64) -> Unit fails { UnitParseError } {
+    let len: u64 = end - start
+    if len == 1u64 {
+        let c0: u8 = ascii_lower(b[start])
+        match c0 {
+            0x62u8 => return .Byte,     // 'b'
+            0x6Bu8 => return .KiloByte, // 'k'
+            0x6Du8 => return .MegaByte, // 'm'
+            0x67u8 => return .GigaByte, // 'g'
+            0x74u8 => return .TeraByte, // 't'
+            0x70u8 => return .PetaByte, // 'p'
+            0x65u8 => return .ExaByte,  // 'e'
+            _ => fail UnitParseError.new(start),
+        }
+    }
+    if len == 2u64 {
+        let c0: u8 = ascii_lower(b[start])
+        let c1: u8 = ascii_lower(b[start + 1u64])
+        if c1 == 0x62u8 {
+            // 'b': kb, mb, gb, tb, pb, eb
+            match c0 {
+                0x6Bu8 => return .KiloByte,
+                0x6Du8 => return .MegaByte,
+                0x67u8 => return .GigaByte,
+                0x74u8 => return .TeraByte,
+                0x70u8 => return .PetaByte,
+                0x65u8 => return .ExaByte,
+                _ => fail UnitParseError.new(start),
+            }
+        }
+        if c1 == 0x69u8 {
+            // 'i': ki, mi, gi, ti, pi, ei
+            match c0 {
+                0x6Bu8 => return .KibiByte,
+                0x6Du8 => return .MebiByte,
+                0x67u8 => return .GibiByte,
+                0x74u8 => return .TebiByte,
+                0x70u8 => return .PebiByte,
+                0x65u8 => return .ExbiByte,
+                _ => fail UnitParseError.new(start),
+            }
+        }
+        fail UnitParseError.new(start)
+    }
+    if len == 3u64 {
+        let c1: u8 = ascii_lower(b[start + 1u64])
+        let c2: u8 = ascii_lower(b[start + 2u64])
+        if c1 == 0x69u8 && c2 == 0x62u8 {
+            // "ib": kib, mib, gib, tib, pib, eib
+            let c0: u8 = ascii_lower(b[start])
+            match c0 {
+                0x6Bu8 => return .KibiByte,
+                0x6Du8 => return .MebiByte,
+                0x67u8 => return .GibiByte,
+                0x74u8 => return .TebiByte,
+                0x70u8 => return .PebiByte,
+                0x65u8 => return .ExbiByte,
+                _ => fail UnitParseError.new(start),
+            }
+        }
+        fail UnitParseError.new(start)
+    }
+    fail UnitParseError.new(start)
+}
+
+/// Parse a [[Unit]] from a byte slice (ASCII case-insensitive, zero heap allocations).
+pub fn parse_unit_bytes(b: [u8]) -> Unit fails { UnitParseError } {
+    parse_unit_slice(b, 0u64, b.len())?
+}
+
+/// Parse a [[Unit]] from a string (ASCII case-insensitive, zero heap allocations).
+pub fn parse_unit(s: str) -> Unit fails { UnitParseError } {
+    parse_unit_slice(s, 0u64, s.len())?
+}
+
+/// Parse unsigned decimal integer in `b[start..end]` with overflow detection.
+/// Caller guarantees `start < end` and every byte in `b[start..end]` is an ASCII digit.
+@inline
+priv fn parse_u64_digits_checked(b: [u8], start: u64, end: u64) -> Option<u64> {
+    let acc: u64 = 0u64
+    let i: u64 = start
+    // Max u64 is 18_446_744_073_709_551_615 (20 digits).
+    // Safe pre-multiply threshold: 1_844_674_407_370_955_161 = u64.MAX / 10.
+    while i < end {
+        let d: u64 = (b[i] - 0x30u8).to_u64()
+        if acc > 1_844_674_407_370_955_161u64 {
+            return .None
+        }
+        let mul10: u64 = acc * 10u64
+        if mul10 > std.u64.MAX - d {
+            return .None
+        }
+        acc = mul10 + d
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// Exact integer decimal scaling matching `bytesize 2.9.0` (`scaled_bytes`).
+///
+/// Multiplies `whole.fraction * factor` from right to left in `u64`:
+/// `9 * EIB + (EIB - 1) = 10 * 2^60 - 1 < u64.MAX`, so intermediate steps
+/// never overflow `u64`. Truncates fractional bytes and saturates at `u64.MAX`.
+@inline
+priv fn scaled_bytes_saturating(
+    b: [u8],
+    whole_start: u64,
+    whole_end: u64,
+    frac_start: u64,
+    frac_end: u64,
+    factor: u64,
+) -> u64 {
+    let whole: u64 = if whole_start == whole_end {
+        0u64
+    } else {
+        parse_u64_digits_checked(b, whole_start, whole_end) ?? std.u64.MAX
+    }
+
+    let carry: u64 = 0u64
+    let i: u64 = frac_end
+    while i > frac_start {
+        i -= 1u64
+        let d: u64 = (b[i] - 0x30u8).to_u64()
+        carry = (d * factor + carry) / 10u64
+    }
+
+    whole.saturating_mul(factor).saturating_add(carry)
+}
+
+/// Checked exact integer decimal scaling: fails with `.Overflow` instead of saturating.
+@inline
+priv fn scaled_bytes_checked(
+    b: [u8],
+    whole_start: u64,
+    whole_end: u64,
+    frac_start: u64,
+    frac_end: u64,
+    factor: u64,
+    err_at: u64,
+) -> u64 fails { ByteSizeError } {
+    let whole: u64 = if whole_start == whole_end {
+        0u64
+    } else {
+        let .Some(w) = parse_u64_digits_checked(b, whole_start, whole_end) else {
+            fail ByteSizeError.new(.Overflow, err_at)
+        }
+        w
+    }
+
+    let carry: u64 = 0u64
+    let i: u64 = frac_end
+    while i > frac_start {
+        i -= 1u64
+        let d: u64 = (b[i] - 0x30u8).to_u64()
+        carry = (d * factor + carry) / 10u64
+    }
+
+    let scaled_whole: u64 = whole.checked_mul(factor) catch {
+        std.Overflow {} => fail ByteSizeError.new(.Overflow, err_at),
+    }
+    let total: u64 = scaled_whole.checked_add(carry) catch {
+        std.Overflow {} => fail ByteSizeError.new(.Overflow, err_at),
+    }
+    total
+}
+
+/// Core zero-allocation parser over `b[range_start..range_end]`.
+/// When `checked == false`, saturates on overflow (exact parity with `bytesize 2.9.0`).
+/// When `checked == true`, fails with `ByteSizeErrorKind.Overflow` on overflow.
+@inline
+priv fn parse_bytes_impl(
+    b: [u8],
+    range_start: u64,
+    range_end: u64,
+    checked: bool,
+) -> ByteSize fails { ByteSizeError } {
+    // 1. Trim leading and trailing ASCII space (' ') and tab ('\t') only.
+    let start: u64 = range_start
+    let end: u64 = range_end
+    while start < end && is_ws(b[start]) {
+        start += 1u64
+    }
+    while end > start && is_ws(b[end - 1u64]) {
+        end -= 1u64
+    }
+    if start == end {
+        fail ByteSizeError.new(.ExpectedNumber, start)
+    }
+
+    // 2. Match Rust's fast path `if let Ok(v) = value.parse::<u64>()` including optional leading '+'.
+    if b[start] == 0x2Bu8 {
+        let p_start: u64 = start + 1u64
+        if p_start < end {
+            let p: u64 = p_start
+            while p < end && is_digit(b[p]) {
+                p += 1u64
+            }
+            if p == end {
+                if parse_u64_digits_checked(b, p_start, end) is .Some(v) {
+                    return ByteSize { bytes: v }
+                }
+                if checked {
+                    fail ByteSizeError.new(.Overflow, start)
+                }
+                // In bytesize 2.9.0, "+<overflow>" falls through `value.parse::<u64>()`
+                // into `take_while(digit || '.')`, yielding empty number -> ExpectedNumber.
+                fail ByteSizeError.new(.ExpectedNumber, start)
+            }
+        }
+        fail ByteSizeError.new(.ExpectedNumber, start)
+    }
+
+    // 3. Scan numeric prefix (`is_ascii_digit() || '.'`), tracking the first dot.
+    let pos: u64 = start
+    let first_dot: u64 = end
+    while pos < end {
+        let c: u8 = b[pos]
+        if is_digit(c) {
+            pos += 1u64
+        } else if c == 0x2Eu8 {
+            if first_dot == end {
+                first_dot = pos
+                pos += 1u64
+            } else {
+                // Second decimal point found immediately!
+                // Wait: in bytesize 2.9.0, `whole.is_empty() && fraction.is_empty()` is checked
+                // before `fraction.contains('.')`. If there is a second dot, `fraction` contains
+                // at least that second dot so `fraction` is non-empty -> always MultipleDecimalPoints.
+                fail ByteSizeError.new(.MultipleDecimalPoints, pos)
+            }
+        } else {
+            break
+        }
+    }
+
+    // Fast path: bare integer with no decimal point and no trailing suffix.
+    if first_dot == end && pos == end {
+        if parse_u64_digits_checked(b, start, end) is .Some(v) {
+            return ByteSize { bytes: v }
+        }
+        if checked {
+            fail ByteSizeError.new(.Overflow, start)
+        }
+        return ByteSize { bytes: std.u64.MAX }
+    }
+
+    let whole_start: u64 = start
+    let whole_end: u64 = if first_dot < end { first_dot } else { pos }
+    let frac_start: u64 = if first_dot < end { first_dot + 1u64 } else { pos }
+    let frac_end: u64 = pos
+
+    if whole_start == whole_end && frac_start == frac_end {
+        fail ByteSizeError.new(.ExpectedNumber, start)
+    }
+
+    // 4. Parse optional unit suffix after optional ASCII spaces/tabs.
+    let unit: Unit = if pos == end {
+        .Byte
+    } else {
+        let suf: u64 = pos
+        while suf < end && is_ws(b[suf]) {
+            suf += 1u64
+        }
+        parse_unit_slice(b, suf, end) catch {
+            UnitParseError { at } => fail ByteSizeError.new(.UnknownUnit, at),
+        }
+    }
+
+    let factor: u64 = unit.bytes()
+    // Fast path: integer with unit (no fractional digits)
+    if frac_start == frac_end {
+        if checked {
+            let .Some(w) = parse_u64_digits_checked(b, whole_start, whole_end) else {
+                fail ByteSizeError.new(.Overflow, start)
+            }
+            let total: u64 = w.checked_mul(factor) catch {
+                std.Overflow {} => fail ByteSizeError.new(.Overflow, start),
+            }
+            return ByteSize { bytes: total }
+        }
+        let w: u64 = parse_u64_digits_checked(b, whole_start, whole_end) ?? std.u64.MAX
+        return ByteSize { bytes: w.saturating_mul(factor) }
+    }
+
+    // General fractional path (exact integer scaling).
+    if checked {
+        let total: u64 = scaled_bytes_checked(b, whole_start, whole_end, frac_start, frac_end, factor, start)?
+        return ByteSize { bytes: total }
+    }
+    let total: u64 = scaled_bytes_saturating(b, whole_start, whole_end, frac_start, frac_end, factor)
+    ByteSize { bytes: total }
+}
+
+/// Parses a [[ByteSize]] from `b` with zero heap allocations and exact `bytesize 2.9.0`
+/// semantics (saturating at `u64.MAX` on overflow).
+pub fn parse_bytes(b: [u8]) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_impl(b, 0u64, b.len(), false)?
+}
+
+/// Parses a [[ByteSize]] from subslice `b[start..end]` with zero heap allocations
+/// and exact `bytesize 2.9.0` semantics.
+pub fn parse_bytes_range(b: [u8], start: u64, end: u64) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_impl(b, start, end, false)?
+}
+
+/// Parses a [[ByteSize]] from string `s` with zero heap allocations and exact
+/// `bytesize 2.9.0` semantics (saturating at `u64.MAX` on overflow).
+pub fn parse(s: str) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_impl(s, 0u64, s.len(), false)?
+}
+
+/// Parses a [[ByteSize]] from `b` with zero heap allocations, returning
+/// `ByteSizeErrorKind.Overflow` if the byte count exceeds `u64.MAX`.
+pub fn parse_bytes_checked(b: [u8]) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_impl(b, 0u64, b.len(), true)?
+}
+
+/// Parses a [[ByteSize]] from string `s` with zero heap allocations, returning
+/// `ByteSizeErrorKind.Overflow` if the byte count exceeds `u64.MAX`.
+pub fn parse_checked(s: str) -> ByteSize fails { ByteSizeError } {
+    parse_bytes_impl(s, 0u64, s.len(), true)?
+}

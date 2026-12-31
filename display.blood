@@ -1,0 +1,643 @@
+/// Zero-allocation human-readable formatters for [[ByteSize]] with 100% bit-for-bit
+/// parity against `bytesize 2.9.0` (`Display::iec`, `iec_short`, `si`, `si_short`,
+/// `iec_bits`, `si_bits`, arbitrary decimal precision, and boundary carry-up).
+///
+/// Exact rounding design (zero heap allocations, zero Dragonbox overhead):
+/// - Every scaled value `value = size / unit^exp` is an IEEE-754 `f64` in `[0.5, 1024.0)`.
+/// - Extracting its exact rational representation `m / 2^s` from `value.to_bits()`
+///   (where `m < 2^53` and `s = 52 - e` is in `42..=53`):
+///   - For default `precision == 1`: `10 * m < 2^57 < u64.MAX`, so exact IEEE-754
+///     round-half-to-even is computed in pure `u64` integer arithmetic (`scaled >> s`,
+///     exact `rem` vs `half = 1 << (s - 1)`), matching Rust `format!("{value:.1}")`
+///     bit-for-bit across all 64-bit byte counts including IEEE-754 boundary cases.
+///   - For arbitrary `precision != 1`: exact digit extraction `r * 10 < 2^57 < u64.MAX`
+///     on a 56-byte stack buffer handles every precision (even `> 53`, where all further
+///     exact decimal digits of `m / 2^s` are mathematically zero) with zero heap allocations.
+namespace bytesize
+
+priv const BITS_PER_BYTE: u64 = 8u64
+
+/// IEC binary prefixes `"KMGTPE"` as ASCII bytes.
+priv const PREFIXES_IEC: [u8; 6] = [0x4Bu8, 0x4Du8, 0x47u8, 0x54u8, 0x50u8, 0x45u8]
+
+/// SI decimal prefixes `"kMGTPE"` as ASCII bytes (note lowercase `'k'`).
+priv const PREFIXES_SI: [u8; 6] = [0x6Bu8, 0x4Du8, 0x47u8, 0x54u8, 0x50u8, 0x45u8]
+
+/// Exact powers of `1024` as `f64` (`2^0`, `2^10`, ..., `2^60`).
+priv const POW_IEC_F64: [f64; 7] = [
+    1.0,
+    1024.0,
+    1048576.0,
+    1073741824.0,
+    1099511627776.0,
+    1125899906842624.0,
+    1152921504606846976.0,
+]
+
+/// Exact reciprocals `2^(-10 * exp)` as `f64` (zero rounding error in IEEE-754).
+priv const INV_IEC_F64: [f64; 7] = [
+    1.0,
+    1.0 / 1024.0,
+    1.0 / 1048576.0,
+    1.0 / 1073741824.0,
+    1.0 / 1099511627776.0,
+    1.0 / 1125899906842624.0,
+    1.0 / 1152921504606846976.0,
+]
+
+/// Exact powers of `1000` as `f64` (`10^0`..`10^18`; all exact in IEEE-754 `f64` since `5^18 < 2^53`).
+priv const POW_SI_F64: [f64; 7] = [
+    1.0,
+    1_000.0,
+    1_000_000.0,
+    1_000_000_000.0,
+    1_000_000_000_000.0,
+    1_000_000_000_000_000.0,
+    1_000_000_000_000_000_000.0,
+]
+
+// ---------------------------------------------------------------------------
+// DisplayMode and Display wrapper
+// ---------------------------------------------------------------------------
+
+/// Formatting style for [[ByteSize]], matching `bytesize 2.9.0`.
+@derive(Copy, Eq, Hash, Show)
+pub enum DisplayMode {
+    /// IEC binary units with space and `iB` suffix (e.g. `"1.5 GiB"`, `"512 B"`).
+    Iec
+    /// Compact IEC binary units compatible with `sort -h` (e.g. `"1.5G"`, `"512B"`).
+    IecShort
+    /// SI decimal units with space and `B` suffix (e.g. `"1.5 kB"`, `"1.5 GB"`, `"512 B"`).
+    Si
+    /// Compact SI decimal units (e.g. `"1.5k"`, `"1.5G"`, `"512B"`).
+    SiShort
+    /// IEC binary bit units (e.g. `"4.0 Kib"`, `"1016 b"`).
+    IecBits
+    /// SI decimal bit units (e.g. `"4.1 kb"`, `"992 b"`).
+    SiBits
+}
+
+/// Formatting display wrapper for [[ByteSize]] (default: `DisplayMode.Iec`, precision `1`).
+@derive(Copy, Eq, Hash, Show)
+pub struct Display {
+    pub byte_size: ByteSize
+    pub mode: DisplayMode
+    pub precision: u64
+}
+
+/// Select IEC binary units (`"11.8 MiB"`).
+@inline(always)
+pub fn Display.iec(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .Iec, precision: d.precision }
+}
+
+/// Select compact IEC binary units (`"11.8M"`).
+@inline(always)
+pub fn Display.iec_short(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .IecShort, precision: d.precision }
+}
+
+/// Select SI decimal units (`"12.3 MB"`).
+@inline(always)
+pub fn Display.si(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .Si, precision: d.precision }
+}
+
+/// Select compact SI decimal units (`"12.3M"`).
+@inline(always)
+pub fn Display.si_short(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .SiShort, precision: d.precision }
+}
+
+/// Select IEC binary bit units (`"12.3 Mib"`).
+@inline(always)
+pub fn Display.iec_bits(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .IecBits, precision: d.precision }
+}
+
+/// Select SI decimal bit units (`"12.3 Mb"`).
+@inline(always)
+pub fn Display.si_bits(d: Display) -> Display {
+    Display { byte_size: d.byte_size, mode: .SiBits, precision: d.precision }
+}
+
+/// Set the number of fractional decimal places for scaled values (default `1`).
+@inline(always)
+pub fn Display.with_precision(d: Display, precision: u64) -> Display {
+    Display { byte_size: d.byte_size, mode: d.mode, precision: precision }
+}
+
+/// Format this [[Display]] into `dst` with zero heap allocations.
+@inline(always)
+pub fn Display.format_into(d: Display, mut dst: [u8]) -> u64 fails { FormatError } {
+    format_into_precision(d.byte_size, d.mode, d.precision, mut dst)?
+}
+
+/// Format this [[Display]] as a `str`.
+pub fn Display.to_str(d: Display) -> str {
+    format_precision(d.byte_size, d.mode, d.precision)
+}
+
+// ---------------------------------------------------------------------------
+// Internal zero-alloc formatting primitives
+// ---------------------------------------------------------------------------
+
+/// Count decimal digits of a small integer `v` (fast for `0..=1024`, exact for any `u64`).
+@inline(always)
+priv fn dec_len_u64(v: u64) -> u64 {
+    if v < 10u64 { return 1u64 }
+    if v < 100u64 { return 2u64 }
+    if v < 1_000u64 { return 3u64 }
+    if v < 10_000u64 { return 4u64 }
+    let x: u64 = v
+    let n: u64 = 0u64
+    while x > 0u64 {
+        x /= 10u64
+        n += 1u64
+    }
+    n
+}
+
+/// Write `v` in base 10 into `dst[pos..pos + len]`. Caller verified space.
+@inline(always)
+priv fn write_u64_unchecked(v: u64, len: u64, mut dst: [u8], pos: u64) -> u64 {
+    if len == 1u64 {
+        dst[pos] = (0x30u64 + v).to_u8()
+        return pos + 1u64
+    }
+    if len == 2u64 {
+        dst[pos] = (0x30u64 + (v / 10u64)).to_u8()
+        dst[pos + 1u64] = (0x30u64 + (v % 10u64)).to_u8()
+        return pos + 2u64
+    }
+    if len == 3u64 {
+        let q: u64 = v / 10u64
+        dst[pos] = (0x30u64 + (q / 10u64)).to_u8()
+        dst[pos + 1u64] = (0x30u64 + (q % 10u64)).to_u8()
+        dst[pos + 2u64] = (0x30u64 + (v % 10u64)).to_u8()
+        return pos + 3u64
+    }
+    if len == 4u64 {
+        let q1: u64 = v / 10u64
+        let q2: u64 = q1 / 10u64
+        dst[pos] = (0x30u64 + (q2 / 10u64)).to_u8()
+        dst[pos + 1u64] = (0x30u64 + (q2 % 10u64)).to_u8()
+        dst[pos + 2u64] = (0x30u64 + (q1 % 10u64)).to_u8()
+        dst[pos + 3u64] = (0x30u64 + (v % 10u64)).to_u8()
+        return pos + 4u64
+    }
+    let end: u64 = pos + len
+    let cursor: u64 = end
+    let x: u64 = v
+    while cursor > pos {
+        cursor -= 1u64
+        dst[cursor] = (0x30u64 + (x % 10u64)).to_u8()
+        x /= 10u64
+    }
+    end
+}
+
+/// Exact `rounds_up_to_unit` predicate from `bytesize 2.9.0`.
+@inline(always)
+priv fn rounds_up_to_unit(value: f64, unit_f: f64, precision: u64) -> bool {
+    if precision == 1u64 {
+        return value >= unit_f - (0.5 / 10.0)
+    }
+    let half_last_digit: f64 = 0.5
+    let i: u64 = 0u64
+    while i < precision {
+        half_last_digit /= 10.0
+        if unit_f - half_last_digit == unit_f {
+            break
+        }
+        i += 1u64
+    }
+    value >= unit_f - half_last_digit
+}
+
+/// Write unit suffix bytes for a scaled value (`exp in 1..=6`) into `dst[pos..]`.
+/// Caller already validated buffer capacity.
+@inline(always)
+priv fn write_scaled_unit_unchecked(mode: DisplayMode, exp: u64, mut dst: [u8], pos: u64) -> u64 {
+    let idx: u64 = exp - 1u64
+    match mode {
+        .Iec => {
+            dst[pos] = 0x20u8 // ' '
+            dst[pos + 1u64] = PREFIXES_IEC[idx]
+            dst[pos + 2u64] = 0x69u8 // 'i'
+            dst[pos + 3u64] = 0x42u8 // 'B'
+            pos + 4u64
+        },
+        .IecShort => {
+            dst[pos] = PREFIXES_IEC[idx]
+            pos + 1u64
+        },
+        .Si => {
+            dst[pos] = 0x20u8 // ' '
+            dst[pos + 1u64] = PREFIXES_SI[idx]
+            dst[pos + 2u64] = 0x42u8 // 'B'
+            pos + 3u64
+        },
+        .SiShort => {
+            dst[pos] = PREFIXES_SI[idx]
+            pos + 1u64
+        },
+        .IecBits => {
+            dst[pos] = 0x20u8 // ' '
+            dst[pos + 1u64] = PREFIXES_IEC[idx]
+            dst[pos + 2u64] = 0x69u8 // 'i'
+            dst[pos + 3u64] = 0x62u8 // 'b'
+            pos + 4u64
+        },
+        .SiBits => {
+            dst[pos] = 0x20u8 // ' '
+            dst[pos + 1u64] = PREFIXES_SI[idx]
+            dst[pos + 2u64] = 0x62u8 // 'b'
+            pos + 3u64
+        },
+    }
+}
+
+@inline(always)
+priv fn scaled_unit_len(mode: DisplayMode) -> u64 {
+    match mode {
+        .Iec => 4u64,
+        .IecShort => 1u64,
+        .Si => 3u64,
+        .SiShort => 1u64,
+        .IecBits => 4u64,
+        .SiBits => 3u64,
+    }
+}
+
+/// Format an IEEE-754 `f64` value in `[0.5, 1024.0)` with exact round-half-to-even
+/// at `precision == 1`, followed by the scaled unit, directly into `dst`.
+@inline(always)
+priv fn format_scaled_p1_into(
+    value: f64,
+    mode: DisplayMode,
+    exp: u64,
+    mut dst: [u8],
+) -> u64 fails { FormatError } {
+    let bits: u64 = value.to_bits()
+    let exp_biased: u64 = (bits >> 52u64) & 0x7FFu64
+    // Value is guaranteed in [0.5, 1024.0) => exp_biased in 1022..=1032, so s in 43..=53.
+    let s: u64 = 1075u64 - exp_biased
+    let m: u64 = (1u64 << 52u64) | (bits & 0x000F_FFFF_FFFF_FFFFu64)
+
+    // 10 * m < 10 * 2^53 < 2^57 < u64.MAX (exact, zero overflow).
+    let scaled: u64 = m * 10u64
+    let q: u64 = scaled >> s
+    let mask: u64 = (1u64 << s) - 1u64
+    let rem: u64 = scaled & mask
+    let half: u64 = 1u64 << (s - 1u64)
+    if rem > half || (rem == half && (q & 1u64) != 0u64) {
+        q += 1u64
+    }
+
+    let int_part: u64 = q / 10u64
+    let frac_digit: u64 = q % 10u64
+    let int_len: u64 = dec_len_u64(int_part)
+    let ulen: u64 = scaled_unit_len(mode)
+    let needed: u64 = int_len + 2u64 + ulen
+    if dst.len() < needed {
+        fail FormatError.new(needed, dst.len())
+    }
+
+    let p: u64 = write_u64_unchecked(int_part, int_len, mut dst, 0u64)
+    dst[p] = 0x2Eu8 // '.'
+    dst[p + 1u64] = (0x30u64 + frac_digit).to_u8()
+    write_scaled_unit_unchecked(mode, exp, mut dst, p + 2u64)
+}
+
+/// Format an IEEE-754 `f64` value in `[0.5, 1024.0)` with exact round-half-to-even
+/// at any `precision` (`0`, `2`, `3`, ..., arbitrary), followed by the scaled unit.
+priv fn format_scaled_general_into(
+    value: f64,
+    mode: DisplayMode,
+    exp: u64,
+    precision: u64,
+    mut dst: [u8],
+) -> u64 fails { FormatError } {
+    let bits: u64 = value.to_bits()
+    let exp_biased: u64 = (bits >> 52u64) & 0x7FFu64
+    let s: u64 = 1075u64 - exp_biased
+    let m: u64 = (1u64 << 52u64) | (bits & 0x000F_FFFF_FFFF_FFFFu64)
+
+    let int_part: u64 = if s >= 53u64 { 0u64 } else { m >> s }
+    let mask: u64 = (1u64 << s) - 1u64
+    let r: u64 = if s >= 53u64 { m } else { m & mask }
+    let half: u64 = 1u64 << (s - 1u64)
+
+    let ulen: u64 = scaled_unit_len(mode)
+
+    if precision == 0u64 {
+        if r > half || (r == half && (int_part & 1u64) != 0u64) {
+            int_part += 1u64
+        }
+        let int_len: u64 = dec_len_u64(int_part)
+        let needed: u64 = int_len + ulen
+        if dst.len() < needed {
+            fail FormatError.new(needed, dst.len())
+        }
+        let p: u64 = write_u64_unchecked(int_part, int_len, mut dst, 0u64)
+        return write_scaled_unit_unchecked(mode, exp, mut dst, p)
+    }
+
+    // Because m / 2^s has at most s (<= 53) non-zero decimal digits after the point,
+    // all digits beyond index 53 are guaranteed zero and cannot affect rounding.
+    let active: u64 = if precision <= 53u64 { precision } else { 53u64 }
+    let digits: [u8; 54] = [0u8; 54]
+    let i: u64 = 0u64
+    while i < active {
+        let sc: u64 = r * 10u64
+        digits[i] = (sc >> s).to_u8()
+        r = sc & mask
+        i += 1u64
+    }
+
+    // Round-half-to-even only applies when precision <= 53 (otherwise remainder is 0).
+    if precision <= 53u64 {
+        let last: u8 = digits[active - 1u64]
+        if r > half || (r == half && (last & 1u8) != 0u8) {
+            let carry: u8 = 1u8
+            let k: u64 = active
+            while k > 0u64 && carry != 0u8 {
+                k -= 1u64
+                let sum: u8 = digits[k] + carry
+                if sum == 10u8 {
+                    digits[k] = 0u8
+                    carry = 1u8
+                } else {
+                    digits[k] = sum
+                    carry = 0u8
+                }
+            }
+            if carry != 0u8 {
+                int_part += 1u64
+            }
+        }
+    }
+
+    let int_len: u64 = dec_len_u64(int_part)
+    let needed: u64 = int_len + 1u64 + precision + ulen
+    if dst.len() < needed {
+        fail FormatError.new(needed, dst.len())
+    }
+
+    let p: u64 = write_u64_unchecked(int_part, int_len, mut dst, 0u64)
+    dst[p] = 0x2Eu8 // '.'
+    p += 1u64
+
+    let j: u64 = 0u64
+    while j < active {
+        dst[p] = 0x30u8 + digits[j]
+        p += 1u64
+        j += 1u64
+    }
+    let z: u64 = active
+    while z < precision {
+        dst[p] = 0x30u8
+        p += 1u64
+        z += 1u64
+    }
+
+    write_scaled_unit_unchecked(mode, exp, mut dst, p)
+}
+
+// ---------------------------------------------------------------------------
+// Public Formatting API
+// ---------------------------------------------------------------------------
+
+/// Format `bs` in `mode` with `precision` fractional decimal places into `dst`
+/// with **zero heap allocations**. Returns the number of bytes written.
+pub fn format_into_precision(
+    bs: ByteSize,
+    mode: DisplayMode,
+    precision: u64,
+    mut dst: [u8],
+) -> u64 fails { FormatError } {
+    let bytes: u64 = bs.bytes
+    let is_bits: bool = match mode {
+        .IecBits | .SiBits => true,
+        _ => false,
+    }
+    let is_si: bool = match mode {
+        .Si | .SiShort | .SiBits => true,
+        _ => false,
+    }
+    let is_short: bool = match mode {
+        .IecShort | .SiShort => true,
+        _ => false,
+    }
+
+    let threshold: u64 = if is_bits {
+        if is_si { 125u64 } else { 128u64 }
+    } else {
+        if is_si { KB } else { KIB }
+    }
+
+    if bytes < threshold {
+        let val: u64 = if is_bits { bytes * BITS_PER_BYTE } else { bytes }
+        let vlen: u64 = dec_len_u64(val)
+        let sep_len: u64 = if is_short { 0u64 } else { 1u64 }
+        let needed: u64 = vlen + sep_len + 1u64
+        if dst.len() < needed {
+            fail FormatError.new(needed, dst.len())
+        }
+        let p: u64 = write_u64_unchecked(val, vlen, mut dst, 0u64)
+        if !is_short {
+            dst[p] = 0x20u8 // ' '
+            p += 1u64
+        }
+        dst[p] = if is_bits { 0x62u8 } else { 0x42u8 } // 'b' or 'B'
+        return p + 1u64
+    }
+
+    let size: f64 = if is_bits {
+        bytes.to_f64() * 8.0
+    } else {
+        bytes.to_f64()
+    }
+
+    let exp: u64 = 1u64
+    let value: f64 = 0.0
+
+    if is_si {
+        // Binary decision tree over exact IEEE-754 powers of 1000 (0 fdiv to select exp).
+        exp = if size >= 1_000_000_000_000.0 {
+            if size >= 1_000_000_000_000_000.0 {
+                if size >= 1_000_000_000_000_000_000.0 { 6u64 } else { 5u64 }
+            } else {
+                4u64
+            }
+        } else {
+            if size >= 1_000_000.0 {
+                if size >= 1_000_000_000.0 { 3u64 } else { 2u64 }
+            } else {
+                1u64
+            }
+        }
+        value = size / POW_SI_F64[exp]
+        if exp < 6u64 && rounds_up_to_unit(value, 1000.0, precision) {
+            exp += 1u64
+            value = size / POW_SI_F64[exp]
+        }
+    } else {
+        // O(1) binary exponent selection for IEC (exact: 2^10 boundaries, 0 fdiv).
+        let eb: u64 = ((size.to_bits() >> 52u64) & 0x7FFu64) - 1023u64
+        exp = eb / 10u64
+        if exp > 6u64 {
+            exp = 6u64
+        }
+        // Multiplying by exact 2^(-10*exp) is bit-identical to dividing by 1024^exp.
+        value = size * INV_IEC_F64[exp]
+        if exp < 6u64 && rounds_up_to_unit(value, 1024.0, precision) {
+            exp += 1u64
+            value = size * INV_IEC_F64[exp]
+        }
+    }
+
+    if precision == 1u64 {
+        format_scaled_p1_into(value, mode, exp, mut dst)?
+    } else {
+        format_scaled_general_into(value, mode, exp, precision, mut dst)?
+    }
+}
+
+/// Format `bs` in `mode` (default precision `1`) into `dst` with **zero heap allocations**.
+/// Returns the number of bytes written (`<= 11`).
+@inline(always)
+pub fn format_into(bs: ByteSize, mode: DisplayMode, mut dst: [u8]) -> u64 fails { FormatError } {
+    format_into_precision(bs, mode, 1u64, mut dst)?
+}
+
+/// Format `bs` in `mode` with `precision` fractional decimal places into a `str`.
+pub fn format_precision(bs: ByteSize, mode: DisplayMode, precision: u64) -> str {
+    if precision <= 48u64 {
+        let buf: [u8; 64] = [0u8; 64]
+        let n: u64 = format_into_precision(bs, mode, precision, mut buf) catch {
+            FormatError { .. } => 0u64,
+        }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+        out.push_bytes(buf[0u64..n])
+        return out.into_str_lossy()
+    }
+    let cap: u64 = precision + 16u64
+    let buf: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+    let n: u64 = format_into_precision(bs, mode, precision, mut buf.slice_mut(0u64, cap)) catch {
+        FormatError { .. } => 0u64,
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(buf.view_of()[0u64..n])
+    out.into_str_lossy()
+}
+
+/// Format `bs` in `mode` (default precision `1`) as a `str`.
+@inline(always)
+pub fn format(bs: ByteSize, mode: DisplayMode) -> str {
+    let buf: [u8; 16] = [0u8; 16]
+    let n: u64 = format_into(bs, mode, mut buf) catch { FormatError { .. } => 0u64 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(buf[0u64..n])
+    out.into_str_lossy()
+}
+
+/// Format `bs` in IEC binary units (e.g. `"1.5 GiB"`).
+@inline(always)
+pub fn to_iec_str(bs: ByteSize) -> str {
+    format(bs, .Iec)
+}
+
+/// Format `bs` in SI decimal units (e.g. `"1.5 GB"`, `"1.5 kB"`).
+@inline(always)
+pub fn to_si_str(bs: ByteSize) -> str {
+    format(bs, .Si)
+}
+
+/// Format `bs` in compact IEC binary units (e.g. `"1.5G"`, `"512B"`).
+@inline(always)
+pub fn to_iec_short_str(bs: ByteSize) -> str {
+    format(bs, .IecShort)
+}
+
+/// Format `bs` in compact SI decimal units (e.g. `"1.5G"`, `"1.5k"`, `"512B"`).
+@inline(always)
+pub fn to_si_short_str(bs: ByteSize) -> str {
+    format(bs, .SiShort)
+}
+
+/// Format `bs` in IEC binary bit units (e.g. `"4.0 Kib"`, `"1016 b"`).
+@inline(always)
+pub fn to_iec_bits_str(bs: ByteSize) -> str {
+    format(bs, .IecBits)
+}
+
+/// Format `bs` in SI decimal bit units (e.g. `"4.1 kb"`, `"992 b"`).
+@inline(always)
+pub fn to_si_bits_str(bs: ByteSize) -> str {
+    format(bs, .SiBits)
+}
+
+// ---------------------------------------------------------------------------
+// Convenience methods on ByteSize
+// ---------------------------------------------------------------------------
+
+/// Format `bs` in `mode` into `dst` with zero heap allocations.
+@inline(always)
+pub fn ByteSize.format_into(bs: ByteSize, mode: DisplayMode, mut dst: [u8]) -> u64 fails { FormatError } {
+    format_into(bs, mode, mut dst)?
+}
+
+/// Format `bs` in `mode` with `precision` decimal places into `dst` with zero heap allocations.
+@inline(always)
+pub fn ByteSize.format_into_precision(
+    bs: ByteSize,
+    mode: DisplayMode,
+    precision: u64,
+    mut dst: [u8],
+) -> u64 fails { FormatError } {
+    format_into_precision(bs, mode, precision, mut dst)?
+}
+
+/// Format `bs` using default IEC units (matches `Display` for `ByteSize` in `bytesize 2.9.0`).
+@inline(always)
+pub fn ByteSize.to_str(bs: ByteSize) -> str {
+    to_iec_str(bs)
+}
+
+/// Format `bs` using IEC binary units (`"1.5 GiB"`).
+@inline(always)
+pub fn ByteSize.to_iec_str(bs: ByteSize) -> str {
+    to_iec_str(bs)
+}
+
+/// Format `bs` using SI decimal units (`"1.5 GB"`).
+@inline(always)
+pub fn ByteSize.to_si_str(bs: ByteSize) -> str {
+    to_si_str(bs)
+}
+
+/// Format `bs` using compact IEC units (`"1.5G"`).
+@inline(always)
+pub fn ByteSize.to_iec_short_str(bs: ByteSize) -> str {
+    to_iec_short_str(bs)
+}
+
+/// Format `bs` using compact SI units (`"1.5G"`, `"1.5k"`).
+@inline(always)
+pub fn ByteSize.to_si_short_str(bs: ByteSize) -> str {
+    to_si_short_str(bs)
+}
+
+/// Format `bs` using IEC binary bit units (`"4.0 Kib"`).
+@inline(always)
+pub fn ByteSize.to_iec_bits_str(bs: ByteSize) -> str {
+    to_iec_bits_str(bs)
+}
+
+/// Format `bs` using SI decimal bit units (`"4.1 kb"`).
+@inline(always)
+pub fn ByteSize.to_si_bits_str(bs: ByteSize) -> str {
+    to_si_bits_str(bs)
+}
