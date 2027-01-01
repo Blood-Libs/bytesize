@@ -1,0 +1,24 @@
+# bytesize (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep IEC/SI human byte size parser & IEEE-754 half-to-even formatter: @budget(max_heap_allocs: 0) parse_bytes/format_into, SI/IEC/short/bits modes & 100% bytesize 2.9.0 parity
+
+- Version: v0.1.0
+- Package name: bytesize
+- Install: `blood pkg add github:Blood-Libs/bytesize@v0.1.0`
+- License: Apache-2.0
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Systems, Binaries & Infra
+- Repository: https://github.com/Blood-Libs/bytesize
+- Docs: https://blood-libs.github.io/bytesize/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.779 ms vs Rust 2.910 ms (3.74x Rust/Blood)
+- WASM32: Blood 0.979 ms vs Rust 5.182 ms
+- Native ELF: Blood 150.8 KiB vs Rust 331.5 KiB (-55%)
+- Peak RSS: Blood 1912 KiB vs Rust 2120 KiB (-10%)
+
+## Modules (3 source files, 2844 LOC, 29 pub fn)
+- `display.blood` (643 LOC, 10 pub fn, 2 pub types)
+- `parse.blood` (358 LOC, 7 pub fn, 0 pub types)
+- `types.blood` (638 LOC, 12 pub fn, 19 pub types)
